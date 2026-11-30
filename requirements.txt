@@ -9,3 +9,7 @@ winocr>=1.0.0
 pytesseract>=0.3.10
 Werkzeug==3.1.9
 Jinja2==3.1.6
+
+PyMuPDF
+mysql-connector-python
+python-dotenv

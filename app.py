@@ -11,6 +11,11 @@ from flask import (
     abort,
 )
 from werkzeug.utils import secure_filename
+from backend.services.file_processor import extract_text, validate_file
+from backend.database.document_operations import (
+    save_document as save_mysql_document,
+    delete_document_by_stored_name,
+)
 
 app = Flask(__name__)
 
@@ -79,7 +84,6 @@ def workspace():
 # -------------------------------
 # Upload files
 # -------------------------------
-
 @app.route("/upload", methods=["POST"])
 def upload_files():
     files = request.files.getlist("files")
@@ -116,6 +120,24 @@ def upload_files():
         try:
             file.save(destination)
 
+            # Process text documents and save extracted text to MySQL.
+            if extension in {".txt", ".pdf", ".docx"}:
+                extracted_text = extract_text(str(destination))
+
+                mysql_document_id = save_mysql_document(
+                    filename=original_name,
+                    file_type=extension.lstrip("."),
+                    file_path=unique_name,
+                    extracted_text=extracted_text,
+                    stored_name=unique_name
+                )
+
+                if mysql_document_id is None:
+                    raise RuntimeError(
+                        "Could not save document to MySQL."
+                    )
+
+            # Images continue using the existing JSON storage.
             file_info = {
                 "name": original_name,
                 "stored_name": unique_name,
@@ -125,9 +147,11 @@ def upload_files():
             metadata[unique_name] = file_info
             saved_files.append(file_info)
 
-        except OSError:
+        except Exception as error:
+            destination.unlink(missing_ok=True)
+
             errors.append(
-                f"{original_name}: could not save the file."
+                f"{original_name}: {str(error)}"
             )
 
     save_metadata(metadata)
@@ -141,7 +165,6 @@ def upload_files():
         "files": saved_files,
         "errors": errors,
     }), status_code
-
 
 # -------------------------------
 # List uploaded files
@@ -208,6 +231,7 @@ def preview_file(stored_name):
 # Delete files
 # -------------------------------
 
+
 @app.route("/delete/<stored_name>", methods=["DELETE"])
 def delete_file(stored_name):
     metadata = load_metadata()
@@ -218,11 +242,23 @@ def delete_file(stored_name):
         }), 404
 
     file_path = UPLOAD_FOLDER / stored_name
+    extension = Path(stored_name).suffix.lower()
 
     try:
+        # Delete the MySQL record for text documents.
+        if extension in {".txt", ".pdf", ".docx"}:
+            db_deleted = delete_document_by_stored_name(stored_name)
+
+            if not db_deleted:
+                return jsonify({
+                    "error": "Could not delete document from MySQL."
+                }), 500
+
+        # Delete the physical file.
         if file_path.exists():
             file_path.unlink()
 
+        # Remove the JSON metadata.
         del metadata[stored_name]
         save_metadata(metadata)
 
@@ -230,9 +266,9 @@ def delete_file(stored_name):
             "message": "File deleted successfully."
         })
 
-    except OSError:
+    except OSError as error:
         return jsonify({
-            "error": "Could not delete the file."
+            "error": str(error)
         }), 500
 
 
