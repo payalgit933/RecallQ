@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}RecallQ | Your Personal AI Memory{% endblock %}
+{% block title %}RecallQ | Search Inside Your Documents & Images{% endblock %}
 
 {% block page_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
@@ -21,11 +21,11 @@
         <nav class="workspace-nav">
 
             <a href="#" class="sidebar-link nav-link active" data-filter="all">
-                Overview
+                Search
             </a>
 
             <a href="#memories" class="sidebar-link nav-link" data-filter="all">
-                My Memories
+                My Files
             </a>
 
             <a href="#timeline" class="nav-link">
@@ -44,7 +44,7 @@
                 <span>＋</span> Upload Files
             </button>
 
-            <div class="profile-avatar" title="Personal Workspace">
+            <div class="profile-avatar" title="Document & Image Search Workspace">
                 ✦
             </div>
 
@@ -63,17 +63,17 @@
             <div class="welcome-content">
 
                 <span class="welcome-label">
-                    YOUR PERSONAL MEMORY SPACE
+                    CONTENT-BASED FILE & IMAGE SEARCH
                 </span>
 
                 <h1>
-                    Your memory,<br>
-                    <span>beyond imagination.</span>
+                    Find files by what's inside,<br>
+                    <span>not by filename.</span>
                 </h1>
 
                 <p>
-                    Everything you've saved, ready when you need it.
-                    Bring your digital memories together in one intelligent space.
+                    Upload PDFs, Word docs, notes, and screenshots, then describe what
+                    you remember in plain words to find the exact file and matching text.
                 </p>
 
             </div>
@@ -97,7 +97,7 @@
 
                 <div>
                     <span class="section-eyebrow">
-                        YOUR MEMORY, ONE SEARCH AWAY
+                        NATURAL LANGUAGE & OCR SEARCH
                     </span>
 
                     <h2>
@@ -105,7 +105,7 @@
                     </h2>
 
                     <p>
-                        Start with a filename or a keyword you remember.
+                        Type a topic, detail, or phrase you remember from inside a file or image.
                     </p>
                 </div>
 
@@ -118,7 +118,7 @@
 
                 <span class="memory-search-icon">⌕</span>
 
-                <input type="text" id="memorySearch" placeholder="Search your saved files..." autocomplete="off">
+                <input type="text" id="memorySearch" placeholder="Describe what's inside the file (e.g. &quot;60% eligibility&quot; or &quot;lecture notes&quot;)..." autocomplete="off">
 
                 <button id="searchButton">
                     Search <span>→</span>
@@ -129,18 +129,18 @@
 
             <div class="search-suggestions">
 
-                <span>Quick searches</span>
+                <span>Try searching</span>
 
                 <button type="button" class="suggestion">
-                    Python notes
+                    Infosys eligibility
                 </button>
 
                 <button type="button" class="suggestion">
-                    Project screenshots
+                    Internship guidelines
                 </button>
 
                 <button type="button" class="suggestion">
-                    PDF documents
+                    Placement notice
                 </button>
 
             </div>
@@ -167,9 +167,9 @@
             <div class="section-heading">
 
                 <div>
-                    <span class="section-eyebrow">YOUR COLLECTION</span>
-                    <h2>Your Memory Library</h2>
-                    <p>A home for everything you want to remember.</p>
+                    <span class="section-eyebrow">BROWSE FILES</span>
+                    <h2>Your Indexed Files</h2>
+                    <p>Documents and images ready to search.</p>
                 </div>
 
                 <span class="file-count" id="fileCount">
@@ -187,8 +187,8 @@
                     <span class="category-icon purple">✧</span>
 
                     <span class="category-info">
-                        <strong>All Memories</strong>
-                        <small>Your complete collection</small>
+                        <strong>All Files</strong>
+                        <small>Everything uploaded</small>
                     </span>
 
                     <span class="category-arrow">↗</span>
@@ -203,7 +203,7 @@
 
                     <span class="category-info">
                         <strong>Documents</strong>
-                        <small>PDF, DOCX and TXT</small>
+                        <small>PDF, DOCX, and TXT</small>
                     </span>
 
                     <span class="category-arrow">↗</span>
@@ -233,7 +233,7 @@
 
                     <span class="category-info">
                         <strong>Recently Added</strong>
-                        <small>Your latest uploads</small>
+                        <small>Latest uploads</small>
                     </span>
 
                     <span class="category-arrow">↗</span>
@@ -253,11 +253,11 @@
                 <div class="upload-icon">↑</div>
 
                 <div>
-                    <h3>Add something to your memory</h3>
+                    <h3>Upload files to make them searchable</h3>
 
                     <p>
-                        Drop your files here or browse your device
-                        to start building your personal memory library.
+                        Drop PDFs, Word docs, text notes, or images here to add them
+                        to your searchable file library.
                     </p>
 
                     <small>
@@ -287,14 +287,14 @@
             <div class="section-heading">
 
                 <div>
-                    <span class="section-eyebrow">YOUR COLLECTION</span>
+                    <span class="section-eyebrow">SAVED FILES</span>
 
                     <h2 id="filesHeading">
                         Recently Added
                     </h2>
 
                     <p>
-                        Pick up right where you left off.
+                        Uploaded files ready to search and preview.
                     </p>
                 </div>
 
@@ -305,7 +305,7 @@
             </div>
             <div class="loading-state" id="filesLoading">
                 <div class="loading-spinner"></div>
-                <p>Loading your memories...</p>
+                <p>Loading your files...</p>
             </div>
 
             <div class="files-list" id="filesList">
@@ -315,15 +315,14 @@
 
                     <div class="empty-icon">✧</div>
 
-                    <h3>Your memory library starts here</h3>
+                    <h3>No files uploaded yet</h3>
 
                     <p>
-                        Upload your first document, image or note.
-                        Your digital collection will appear here.
+                        Upload a document or image above to add it to your searchable library.
                     </p>
 
                     <button class="empty-upload-button" id="emptyUploadTrigger">
-                        Add your first memory →
+                        Upload your first file →
                     </button>
 
                 </div>
@@ -339,12 +338,12 @@
             <div class="section-heading">
 
                 <div>
-                    <span class="section-eyebrow">YOUR DIGITAL JOURNEY</span>
+                    <span class="section-eyebrow">UPLOAD HISTORY</span>
 
-                    <h2>Memory Timeline</h2>
+                    <h2>Upload Timeline</h2>
 
                     <p>
-                        A clearer view of everything you've collected over time.
+                        A chronological view of the files you've uploaded.
                     </p>
                 </div>
 
@@ -361,11 +360,10 @@
                 </div>
 
                 <div>
-                    <h3>Your timeline will grow with you</h3>
+                    <h3>No upload history yet</h3>
 
                     <p>
-                        As you add more memories, this space will help
-                        you explore your collection over time.
+                        Uploaded documents and images will appear here in chronological order.
                     </p>
                 </div>
 
@@ -378,11 +376,11 @@
         <footer class="workspace-footer">
 
             <span>
-                RecallQ — Everything you save. Nothing you forget.
+                RecallQ — Find files by what's inside, not by filename.
             </span>
 
             <span>
-                YOUR PERSONAL AI MEMORY
+                DOCUMENT &amp; OCR IMAGE SEARCH
             </span>
 
         </footer>
