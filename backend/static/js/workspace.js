@@ -248,7 +248,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (searchResults) searchResults.hidden = false;
         if (searchLoading) searchLoading.style.display = "block";
-        if (searchResultCount) searchResultCount.textContent = "Analyzing memory...";
+        if (searchResultCount) searchResultCount.textContent = "Searching files...";
         if (searchResultsList) searchResultsList.innerHTML = "";
 
         try {
@@ -270,7 +270,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (!results.length) {
                 searchResultsList.innerHTML = `
                     <div class="search-no-results">
-                        No matching documents found in your memory for "${escapeHtml(cleanQuery)}".<br>
+                        No matching files found for "${escapeHtml(cleanQuery)}".<br>
                         <small style="color:var(--workspace-muted);margin-top:6px;display:inline-block;">
                             Try describing key subjects, document contents, or upload relevant files.
                         </small>
@@ -338,7 +338,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 // Preview button
                 const previewButton = document.createElement("button");
                 previewButton.className = "search-result-preview";
-                previewButton.textContent = "Preview Memory";
+                previewButton.textContent = "Preview File";
                 previewButton.addEventListener("click", () => {
                     window.open(
                         `/preview/${encodeURIComponent(res.stored_name)}`,
@@ -399,17 +399,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (!filteredFiles.length) {
             let emptyTitle = "No files in this section";
-            let emptyMsg = "Upload documents or photos to begin your memory library.";
+            let emptyMsg = "Upload documents or images to search inside them.";
 
             if (activeFilter === "image") {
                 emptyTitle = "No photos or screenshots found";
-                emptyMsg = "Upload PNG or JPG images with visible text to experience OCR-powered search.";
+                emptyMsg = "Upload PNG or JPG images with visible text to search them with OCR.";
             } else if (activeFilter === "document") {
                 emptyTitle = "No documents found";
                 emptyMsg = "Upload a PDF, DOCX or TXT file to search and retrieve by content.";
             } else if (activeFilter === "recent") {
-                emptyTitle = "No recent memories";
-                emptyMsg = "Upload files to see your latest activity tracked here.";
+                emptyTitle = "No recent files";
+                emptyMsg = "Upload files to see your latest uploads here.";
             }
 
             filesList.innerHTML = `
@@ -504,7 +504,7 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
             const response = await fetch("/files");
             if (!response.ok) {
-                throw new Error("Could not load your saved memories.");
+                throw new Error("Could not load your uploaded files.");
             }
 
             const result = await response.json();
@@ -529,7 +529,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     async function deleteFile(file) {
         const confirmed = confirm(
-            `Are you sure you want to delete "${file.name}" from your RecallQ memory?`
+            `Are you sure you want to delete "${file.name}" from RecallQ?`
         );
         if (!confirmed) return;
 
@@ -624,7 +624,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (timelineStats) {
             timelineStats.textContent = `${timelineFiles.length} ${
-                timelineFiles.length === 1 ? "memory indexed" : "memories indexed"
+                timelineFiles.length === 1 ? "file indexed" : "files indexed"
             }`;
         }
 
@@ -717,7 +717,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             const previewBtn = document.createElement("button");
             previewBtn.className = "timeline-action-btn";
-            previewBtn.innerHTML = `<span>↗</span> Preview Memory`;
+            previewBtn.innerHTML = `<span>↗</span> Preview File`;
             previewBtn.addEventListener("click", () => {
                 window.open(
                     `/preview/${encodeURIComponent(file.stored_name)}`,
@@ -755,7 +755,7 @@ document.addEventListener("DOMContentLoaded", () => {
         navMemories.addEventListener("click", e => {
             e.preventDefault();
             activeFilter = "all";
-            if (filesHeading) filesHeading.textContent = "All Memories";
+            if (filesHeading) filesHeading.textContent = "All Files";
             updateActiveNavigation();
             renderFiles();
             const target = document.getElementById("memories");
@@ -792,7 +792,7 @@ document.addEventListener("DOMContentLoaded", () => {
             activeFilter = button.dataset.filter;
 
             if (filesHeading) {
-                if (activeFilter === "all") filesHeading.textContent = "All Memories";
+                if (activeFilter === "all") filesHeading.textContent = "All Files";
                 else if (activeFilter === "image") filesHeading.textContent = "Images & Photos (OCR Indexed)";
                 else if (activeFilter === "document") filesHeading.textContent = "Documents (PDF, DOCX, TXT)";
                 else if (activeFilter === "recent") filesHeading.textContent = "Recently Added";
@@ -812,7 +812,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (viewAllFiles) {
         viewAllFiles.addEventListener("click", () => {
             activeFilter = "all";
-            if (filesHeading) filesHeading.textContent = "All Memories";
+            if (filesHeading) filesHeading.textContent = "All Files";
             updateActiveNavigation();
             renderFiles();
             const target = document.getElementById("filesHeading") || document.getElementById("memories");

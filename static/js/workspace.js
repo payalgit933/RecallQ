@@ -592,7 +592,7 @@ function renderFiles() {
 
             if (activeFilter === "all") {
 
-                filesHeading.textContent = "All Memories";
+                filesHeading.textContent = "All Files";
 
             } else if (activeFilter === "image") {
 
@@ -629,7 +629,7 @@ function renderFiles() {
 
         memorySearch.value = "";
 
-        filesHeading.textContent = "All Memories";
+        filesHeading.textContent = "All Files";
 
         updateActiveNavigation();
 
