@@ -1,12 +1,11 @@
 from pathlib import Path
 from uuid import uuid4
 import datetime
-import json
 import logging
 
 from flask import (
     Flask,
-    jsonify,
+    jsonify,  
     render_template,
     request,
     send_from_directory,
@@ -68,7 +67,7 @@ def save_metadata(metadata):
 
 
 # -------------------------------
-# Landing page with cinematic intro
+# Landing page
 # -------------------------------
 
 @app.route("/")
@@ -114,7 +113,8 @@ def upload_files():
 
         if extension not in ALLOWED_EXTENSIONS:
             errors.append(
-                f"{original_name}: File type '{extension}' is not supported. Please upload PDF, DOCX, or TXT documents."
+                f"{original_name}: File type '{extension}' is not supported. "
+                "Please upload PDF, DOCX, TXT, PNG, JPG, or JPEG."
             )
             continue
 
@@ -122,47 +122,65 @@ def upload_files():
         destination = UPLOAD_FOLDER / unique_name
 
         try:
-            # 1. Save temporary upload to disk
+            # 1. Save temporary upload
             file.save(destination)
             file_size = destination.stat().st_size
 
-            # Check 0-byte files
             if file_size == 0:
                 destination.unlink(missing_ok=True)
                 errors.append(f"{original_name}: File is empty (0 bytes).")
                 continue
 
-            # 2. Compute SHA-256 document integrity hash
+            # 2. Compute SHA-256 hash
             doc_hash = compute_file_hash(destination)
 
-            # Check for duplicate document / redundancy prevention
+            # 3. Check duplicate documents
             existing_doc = storage.find_by_hash(doc_hash)
+
             if existing_doc:
                 destination.unlink(missing_ok=True)
+
                 saved_files.append({
                     "name": original_name,
                     "stored_name": existing_doc.get("stored_name"),
                     "size": file_size,
-                    "word_count": existing_doc.get("metadata", {}).get("word_count", 0),
+                    "word_count": existing_doc.get("metadata", {}).get(
+                        "word_count", 0
+                    ),
                     "chunks": len(existing_doc.get("chunks", [])),
-                    "privacy_protected": existing_doc.get("privacy_protected", True),
+                    "privacy_protected": existing_doc.get(
+                        "privacy_protected", True
+                    ),
                     "redundancy_prevented": True,
-                    "note": f"Redundancy prevented: '{original_name}' is already indexed in RecallQ memory."
+                    "note": (
+                        f"Redundancy prevented: '{original_name}' "
+                        "is already indexed in RecallQ memory."
+                    )
                 })
                 continue
 
-            # 3. Text extraction, OCR & semantic chunking
+            # 4. Process PDF, TXT and DOCX documents
             if extension in DOCUMENT_EXTENSIONS:
-                extraction = extract_document_text(destination, extension)
+
+                extraction = extract_document_text(
+                    destination,
+                    extension
+                )
 
                 if not extraction.get("success"):
                     destination.unlink(missing_ok=True)
-                    errors.append(f"{original_name}: {extraction.get('error', 'Text extraction failed.')}")
+                    errors.append(
+                        f"{original_name}: "
+                        f"{extraction.get('error', 'Text extraction failed.')}"
+                    )
                     continue
 
                 full_text = extraction["text"]
                 chunks = chunk_text(full_text)
-                word_count = extraction.get("word_count", len(full_text.split()))
+                word_count = extraction.get(
+                    "word_count",
+                    len(full_text.split())
+                )
 
                 doc_record = {
                     "name": original_name,
@@ -170,22 +188,32 @@ def upload_files():
                     "extension": extension,
                     "size": file_size,
                     "document_hash": doc_hash,
-                    "upload_time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "upload_time": datetime.datetime.now(
+                        datetime.timezone.utc
+                    ).isoformat(),
                     "extracted_text": full_text,
                     "chunks": chunks,
                     "metadata": {
                         "word_count": word_count,
-                        "char_count": extraction.get("char_count", len(full_text)),
+                        "char_count": extraction.get(
+                            "char_count",
+                            len(full_text)
+                        ),
                         "pages": extraction.get("pages", 1),
                         "chunk_count": len(chunks)
                     },
                     "privacy_protected": True
                 }
 
-                # Save indexed document record
-                storage.save_document(unique_name, doc_record)
+                # Save document to PostgreSQL
+                if not storage.save_document(unique_name, doc_record):
+                    destination.unlink(missing_ok=True)
+                    errors.append(
+                        f"{original_name}: Could not save document to database."
+                    )
+                    continue
 
-                # 4. Enforce Privacy Policy: purge temporary raw upload from disk
+                # 5. Purge original document after successful indexing
                 purge_original_upload(destination)
 
                 saved_files.append({
@@ -197,20 +225,38 @@ def upload_files():
                     "privacy_protected": True
                 })
 
+            # 6. Process images and screenshots
             else:
-                # Media file (photo/screenshot) - run OCR text extraction
-                extraction = extract_document_text(destination, extension)
-                ocr_text = extraction.get("text", "").strip() if extraction.get("success") else ""
-                
+
+                extraction = extract_document_text(
+                    destination,
+                    extension
+                )
+
+                ocr_text = (
+                    extraction.get("text", "").strip()
+                    if extraction.get("success")
+                    else ""
+                )
+
                 if ocr_text:
                     full_text = ocr_text
                     chunks = chunk_text(full_text)
                     word_count = len(full_text.split())
                     ocr_extracted = True
+
                 else:
-                    # Clean filename as baseline search representation if photo has no OCR text
-                    stem_clean = Path(original_name).stem.replace("_", " ").replace("-", " ")
-                    full_text = f"Image file: {original_name}. {stem_clean}"
+                    stem_clean = (
+                        Path(original_name)
+                        .stem
+                        .replace("_", " ")
+                        .replace("-", " ")
+                    )
+
+                    full_text = (
+                        f"Image file: {original_name}. {stem_clean}"
+                    )
+
                     chunks = [full_text]
                     word_count = len(stem_clean.split())
                     ocr_extracted = False
@@ -221,7 +267,9 @@ def upload_files():
                     "extension": extension,
                     "size": file_size,
                     "document_hash": doc_hash,
-                    "upload_time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "upload_time": datetime.datetime.now(
+                        datetime.timezone.utc
+                    ).isoformat(),
                     "extracted_text": full_text,
                     "chunks": chunks,
                     "metadata": {
@@ -232,10 +280,15 @@ def upload_files():
                         "ocr_extracted": ocr_extracted,
                         "ocr_engine": extraction.get("engine", "None")
                     },
-                    "privacy_protected": False  # Image preserved for visual recall & preview
+                    "privacy_protected": False
                 }
 
-                storage.save_document(unique_name, media_record)
+                if not storage.save_document(unique_name, media_record):
+                    destination.unlink(missing_ok=True)
+                    errors.append(
+                        f"{original_name}: Could not save image to database."
+                    )
+                    continue
 
                 saved_files.append({
                     "name": original_name,
@@ -247,13 +300,20 @@ def upload_files():
                     "privacy_protected": False
                 })
 
-        except OSError as e:
+        except Exception as e:
             destination.unlink(missing_ok=True)
-            logger.error(f"Error handling upload for {original_name}: {e}")
-            errors.append(f"{original_name}: Could not save or process the file ({str(e)}).")
+            logger.exception(
+                "Error handling upload for %s",
+                original_name
+            )
+            errors.append(
+                f"{original_name}: Could not save or process the file."
+            )
 
-    status_code = 207 if saved_files and errors else (
-        400 if errors and not saved_files else 200
+    status_code = (
+        207 if saved_files and errors
+        else 400 if errors and not saved_files
+        else 200
     )
 
     return jsonify({
@@ -269,7 +329,9 @@ def upload_files():
 
 @app.route("/files", methods=["GET"])
 def get_files():
+
     documents = storage.list_documents()
+
     return jsonify({
         "files": documents
     })
@@ -281,6 +343,7 @@ def get_files():
 
 @app.route("/preview/<stored_name>", methods=["GET"])
 def preview_file(stored_name):
+
     doc = storage.get_document(stored_name)
 
     if not doc:
@@ -288,17 +351,18 @@ def preview_file(stored_name):
 
     file_path = UPLOAD_FOLDER / stored_name
 
-    # If binary file exists on disk (e.g. image files or retained files)
     if file_path.is_file():
         return send_from_directory(
             UPLOAD_FOLDER,
             stored_name,
-            as_attachment=False,
+            as_attachment=False
         )
 
-    # If original binary was purged for privacy (documents), render memory preview
     if doc.get("privacy_protected") or doc.get("extracted_text"):
-        return render_template("document_preview.html", document=doc)
+        return render_template(
+            "document_preview.html",
+            document=doc
+        )
 
     abort(404)
 
@@ -309,9 +373,13 @@ def preview_file(stored_name):
 
 @app.route("/document/<stored_name>", methods=["GET"])
 def get_document_details(stored_name):
+
     doc = storage.get_document(stored_name)
+
     if not doc:
-        return jsonify({"error": "Document not found."}), 404
+        return jsonify({
+            "error": "Document not found."
+        }), 404
 
     return jsonify({
         "name": doc.get("name"),
@@ -333,17 +401,25 @@ def get_document_details(stored_name):
 
 @app.route("/search", methods=["GET", "POST"])
 def search_api():
+
     query = ""
 
     if request.method == "POST":
-        if request.is_json and request.json:
-            query = request.json.get("query", "")
+
+        if request.is_json:
+            data = request.get_json(silent=True) or {}
+            query = data.get("query", "")
         else:
             query = request.form.get("query", "")
+
     else:
-        query = request.args.get("q", "") or request.args.get("query", "")
+        query = (
+            request.args.get("q", "")
+            or request.args.get("query", "")
+        )
 
     query = query.strip()
+
     if not query:
         return jsonify({
             "query": "",
@@ -351,8 +427,29 @@ def search_api():
             "results": []
         })
 
+    # Save only explicitly submitted searches.
+    # Live-search requests will not be stored.
+    save_history = (
+        request.args.get("save_history", "false").lower() == "true"
+        or request.form.get("save_history", "false").lower() == "true"
+    )
+
+    if request.is_json:
+        data = request.get_json(silent=True) or {}
+        save_history = (
+            save_history
+            or str(data.get("save_history", "false")).lower() == "true"
+        )
+
+    if save_history:
+        storage.save_search(query)
+
     all_docs = list(storage.load_all().values())
-    ranked_results = search_documents(query, all_docs)
+
+    ranked_results = search_documents(
+        query,
+        all_docs
+    )
 
     return jsonify({
         "query": query,
@@ -362,11 +459,49 @@ def search_api():
 
 
 # -------------------------------
+# Search History API
+# -------------------------------
+
+@app.route("/search-history", methods=["GET"])
+def get_search_history():
+
+    try:
+        history = storage.get_search_history(limit=10)
+
+        return jsonify({
+            "history": history
+        })
+
+    except Exception:
+        logger.exception("Could not retrieve search history")
+
+        return jsonify({
+            "error": "Could not load search history."
+        }), 500
+
+
+@app.route("/search-history", methods=["DELETE"])
+def clear_search_history():
+
+    success = storage.clear_search_history()
+
+    if success:
+        return jsonify({
+            "message": "Search history cleared successfully."
+        })
+
+    return jsonify({
+        "error": "Could not clear search history."
+    }), 500
+
+
+# -------------------------------
 # Delete Files
 # -------------------------------
 
 @app.route("/delete/<stored_name>", methods=["DELETE"])
 def delete_file(stored_name):
+
     doc = storage.get_document(stored_name)
 
     if not doc:
@@ -377,21 +512,38 @@ def delete_file(stored_name):
     file_path = UPLOAD_FOLDER / stored_name
 
     try:
+
         if file_path.exists():
             file_path.unlink()
 
-        storage.delete_document(stored_name)
+        deleted = storage.delete_document(stored_name)
+
+        if not deleted:
+            return jsonify({
+                "error": "Could not delete the document from database."
+            }), 500
 
         return jsonify({
-            "message": f"Successfully deleted '{doc.get('name', stored_name)}'."
+            "message": (
+                f"Successfully deleted "
+                f"'{doc.get('name', stored_name)}'."
+            )
         })
 
-    except OSError as e:
-        logger.error(f"Error deleting file {stored_name}: {e}")
+    except OSError:
+        logger.exception(
+            "Error deleting file %s",
+            stored_name
+        )
+
         return jsonify({
             "error": "Could not delete the file."
         }), 500
 
+
+# -------------------------------
+# Application Entry Point
+# -------------------------------
 
 if __name__ == "__main__":
     app.run(debug=True)

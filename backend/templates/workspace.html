@@ -20,17 +20,9 @@
 
         <nav class="workspace-nav">
 
-            <a href="#" class="nav-link active" id="navOverview">
-                Search
-            </a>
-
-            <a href="#memories" class="nav-link" id="navMemories">
-                My Files
-            </a>
-
-            <a href="#timeline" class="nav-link" id="navTimeline">
-                Timeline
-            </a>
+            <a href="#" class="nav-link active" id="navOverview">Search</a>
+            <a href="#memories" class="nav-link" id="navMemories">My Files</a>
+            <a href="#timeline" class="nav-link" id="navTimeline">Timeline</a>
 
             <span class="nav-link nav-coming-soon">
                 AI Assistant <span class="coming-soon-label">SOON</span>
@@ -118,7 +110,12 @@
 
                 <span class="memory-search-icon">⌕</span>
 
-                <input type="text" id="memorySearch" placeholder="Describe what's inside the file (e.g. &quot;60% eligibility&quot; or &quot;lecture notes&quot;)..." autocomplete="off">
+                <input
+                    type="text"
+                    id="memorySearch"
+                    placeholder="Describe what's inside the file (e.g. &quot;60% eligibility&quot; or &quot;lecture notes&quot;)..."
+                    autocomplete="off"
+                >
 
                 <button id="searchButton">
                     Search <span>→</span>
@@ -145,6 +142,7 @@
 
             </div>
 
+
             <!-- LIVE SEARCH RESULTS -->
             <div class="search-results" id="searchResults" hidden>
 
@@ -158,7 +156,39 @@
                     <p>Searching inside your documents and images...</p>
                 </div>
 
-                <div class="search-results-list" id="searchResultsList">
+                <div class="search-results-list" id="searchResultsList"></div>
+
+            </div>
+
+        </section>
+
+
+        <!-- SEARCH HISTORY -->
+        <section class="search-history-section" id="searchHistorySection">
+
+            <div class="section-heading">
+
+                <div>
+                    <span class="section-eyebrow">YOUR SEARCH ACTIVITY</span>
+                    <h2>Recent Searches</h2>
+                    <p>Quickly revisit something you searched for earlier.</p>
+                </div>
+
+                <button
+                    type="button"
+                    class="clear-history-button"
+                    id="clearSearchHistory"
+                >
+                    Clear History
+                </button>
+
+            </div>
+
+            <div class="search-history-list" id="searchHistoryList">
+
+                <div class="search-history-empty">
+                    <span>⌕</span>
+                    <p>Your recent searches will appear here.</p>
                 </div>
 
             </div>
@@ -186,7 +216,6 @@
 
             <div class="category-grid">
 
-                <!-- ALL MEMORIES -->
                 <button class="category-card" data-filter="all">
 
                     <span class="category-icon purple">✧</span>
@@ -201,7 +230,6 @@
                 </button>
 
 
-                <!-- DOCUMENTS -->
                 <button class="category-card" data-filter="document">
 
                     <span class="category-icon cyan">▤</span>
@@ -216,7 +244,6 @@
                 </button>
 
 
-                <!-- IMAGES -->
                 <button class="category-card" data-filter="image">
 
                     <span class="category-icon orange">▧</span>
@@ -231,7 +258,6 @@
                 </button>
 
 
-                <!-- RECENT -->
                 <button class="category-card" data-filter="recent">
 
                     <span class="category-icon green">◷</span>
@@ -278,7 +304,13 @@
             </button>
 
 
-            <input type="file" id="fileInput" multiple accept=".pdf,.txt,.docx,.png,.jpg,.jpeg" hidden>
+            <input
+                type="file"
+                id="fileInput"
+                multiple
+                accept=".pdf,.txt,.docx,.png,.jpg,.jpeg"
+                hidden
+            >
 
         </section>
 
@@ -308,13 +340,15 @@
                 </button>
 
             </div>
+
+
             <div class="loading-state" id="filesLoading">
                 <div class="loading-spinner"></div>
                 <p>Loading your files...</p>
             </div>
 
-            <div class="files-list" id="filesList">
 
+            <div class="files-list" id="filesList">
 
                 <div class="empty-state" id="emptyState">
 
@@ -359,10 +393,10 @@
 
             </div>
 
-            <!-- DYNAMIC CHRONOLOGICAL TIMELINE FEED -->
+
             <div class="timeline-feed" id="timelineFeed"></div>
 
-            <!-- EMPTY TIMELINE STATE (when no files yet) -->
+
             <div class="timeline-preview" id="timelineEmptyState">
 
                 <div class="timeline-line"></div>
