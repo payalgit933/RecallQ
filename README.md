@@ -1,59 +1,80 @@
-# RecallQ — AI Powered Digital Memory & Intelligent File Retrieval System
+# RecallQ — AI-Powered Digital Memory & Intelligent File Retrieval System
 
 **Project Type:** MCA Mini Project  
-**Project Status:** Functional Core Completed (Review 2 Ready)  
+**Project Status:** Functional Core Implemented (Active Development)  
 **Team Size:** 3 Members  
 **Project Repository:** [RecallQ on GitHub](https://github.com/payalgit933/RecallQ)  
 
 ---
 
-## ⚡ Quick Start & Setup Instructions (Review 2)
+## ⚡ Quick Start & Setup Instructions
 
 ### 1. Prerequisites
-- Python 3.10+ (Tested on Python 3.13)
-- Windows PowerShell / Command Prompt or Terminal
+- Python 3.14.3 (current development environment)
+- PostgreSQL 19
+- Git
+- Windows PowerShell
+- Visual Studio Code
 
 ### 2. Environment Activation & Dependencies
 ```powershell
-# Navigate into project directory
-cd RecallQ
+# Navigate to the project root directory
+cd RecallQ-Team
 
-# Activate the virtual environment
-.\backend\venv\Scripts\Activate.ps1
+# Activate the backend virtual environment
+.\backend\.venv\Scripts\Activate.ps1
 
-# Install requirements
-pip install -r backend\requirements.txt
+# Install project dependencies
+python -m pip install -r backend\requirements.txt
 ```
 
-### 3. Run the RecallQ Application
+If PowerShell blocks script activation, use the Python executable in the virtual environment directly:
+
+```powershell
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
+
+### 3. Database Configuration
+Create a PostgreSQL database and user, then configure the database connection in `backend\.env`.
+
+```env
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=recallq_db
+DB_USER=recallq_user
+DB_PASSWORD=your_database_password
+```
+
+Use your own database password. Never commit `.env` to GitHub. The database schema must be initialized before running the application.
+
+### 4. Run the RecallQ Application
+From the project root:
+
 ```powershell
 python backend\app.py
 ```
+
 Open your browser and visit:
 * **Landing Page:** [http://127.0.0.1:5000/](http://127.0.0.1:5000/)
 * **Workspace:** [http://127.0.0.1:5000/workspace](http://127.0.0.1:5000/workspace)
 
-### 4. Run Automated Test Suite
-```powershell
-python -m unittest tests/test_recallq.py -v
-```
-
 ---
 
-## 📚 Review 2 Documentation Links
-- [API Documentation](file:///c:/Users/lenovo/OneDrive/Desktop/RecallQ/docs/api-documentation.md) — Complete specifications for all Flask endpoints.
-- [Demonstration Workflow](file:///c:/Users/lenovo/OneDrive/Desktop/RecallQ/docs/demo-workflow.md) — Step-by-step presentation script for Review 2.
-- [Sample Documents Dataset](file:///c:/Users/lenovo/OneDrive/Desktop/RecallQ/sample_documents/README.md) — Test files for PDF, DOCX, and TXT queries.
+## 📚 Project Documentation
+- [RecallQ GitHub Repository](https://github.com/payalgit933/RecallQ) — Source code, project updates, and collaboration.
+- This README — Project overview, setup instructions, architecture, team responsibilities, development workflow, and current implementation status.
 
 ---
 
 ## 1. Project Overview
 
-RecallQ is an intelligent personal file search system designed to help users find documents when they cannot remember the exact filename, folder location, or words used inside a document.
+RecallQ is an AI-powered digital memory and intelligent file retrieval system designed to help users find information stored across their documents and images without remembering the exact filename or folder location.
 
-Users often store important information in PDFs, Word documents, notes, and text files. Finding a particular document later can be difficult when many files have similar names or when the user remembers only a small part of the information.
+Users often store important information in PDFs, Word documents, text files, notes, and images. Finding a particular piece of information later can be difficult when many files have similar names or when the user remembers only a small part of the content.
 
-RecallQ aims to solve this problem by allowing users to search for files using the information they remember. The system will display relevant documents and explain why each result matches the search query.
+RecallQ addresses this problem by processing uploaded files, extracting their readable content, and creating searchable document memory. Users can search using remembered words or phrases and receive relevant results with matching text excerpts.
+
+RecallQ is an intelligent retrieval platform, not a permanent file-storage service or cloud drive. Its purpose is to remember and retrieve information extracted from users' files.
 
 **Example:**
 
@@ -63,244 +84,275 @@ Instead of manually opening multiple files, the user can search:
 
 > Find the Infosys eligibility document that mentions 60% marks.
 
-RecallQ will search the available documents, display matching results, and show the text that helped identify each document.
+RecallQ searches its indexed content, displays relevant results, and shows the text that helped identify each document.
 
 ---
 
 ## 2. Problem Statement
 
-As the number of digital documents increases, users often struggle to locate specific information stored across multiple files and folders.
+As the number of digital documents and images increases, users often struggle to locate specific information stored across multiple files and folders.
 
-Traditional file search commonly depends on filenames, folder locations, or exact keywords. This can make it difficult to find a document when the user remembers its contents but not its name.
+Traditional file search commonly depends on filenames, folder locations, or exact keywords. This makes it difficult to find information when users remember the content but not the document name or where it was saved.
 
-Therefore, a system is needed that can search document contents, identify relevant files, rank the results, and explain why a particular file matches the user's query.
+Therefore, a system is needed that can process different file formats, search their extracted content, rank relevant passages, and explain why a particular document matches the user's query.
 
 ---
 
 ## 3. Project Objectives
 
-* Develop a simple, clean **Light Theme** interface for searching personal documents and photos.
-* Allow users to upload supported document files (PDF, DOCX, TXT) and images (PNG, JPG).
-* Extract readable text from documents and apply **Optical Character Recognition (OCR)** on images.
-* **Remove redundancy** using cryptographic SHA-256 hashes to prevent duplicate file uploads.
-* Provide category navigation modules (**Documents**, **Images/Photos**, **All Memories**).
-* Search document and photo contents using natural human language queries.
-* Rank matching documents according to their relevance using TF-IDF passage chunking and cosine similarity.
-* Display relevant text snippets and transparent explainability reasons ("Why this matched").
-* Store document information, metadata, hashes, and chunks in persistent storage.
-* Protect privacy by immediately purging temporary raw uploads after indexing.
+* Develop a clean, responsive interface for searching personal documents and images.
+* Allow users to upload supported document files (PDF, DOCX, TXT) and images (PNG, JPG, JPEG).
+* Extract readable text from documents and apply **Optical Character Recognition (OCR)** to supported images.
+* Prevent duplicate uploads using cryptographic **SHA-256** file hashes.
+* Organize searchable content through document and image categories, filters, and timeline views.
+* Search indexed document content using keywords and natural-language queries.
+* Divide extracted content into smaller passages (chunks) for more focused retrieval.
+* Rank matching content using **TF-IDF**, cosine similarity, and keyword matching.
+* Display relevant text excerpts and explain why a result matched.
+* Store extracted text, chunks, metadata, and search history in PostgreSQL.
+* Provide document preview and deletion functionality.
+* Protect privacy by deleting original PDF, DOCX, and TXT uploads after successful processing while retaining searchable extracted information.
+* Keep indexed memory available when a user leaves the website, closes the browser, or logs out; data remains until the user deletes it.
 
 ---
 
 ## 4. Proposed Features
 
-### Phase 1 — Basic Search (MVP)
+### Phase 1 — Core Search and Retrieval (Implemented)
 
-The Minimum Viable Product (MVP) is the smallest working version of RecallQ.
+* Search indexed document content using keywords and natural-language queries.
+* Rank relevant document passages.
+* Display matching document information and text excerpts.
+* Show relevance information and reasons for matching.
+* Maintain searchable document memory in the database.
 
-* Search text files using keywords.
-* Display matching filenames.
-* Show the matching text snippet.
-* Display the file location when available.
-* Explain why the result matched the query.
+### Phase 2 — Document and Image Processing (Implemented)
 
-### Phase 2 — Document Processing
-
-* Upload TXT files.
-* Extract text from PDF files.
-* Extract text from DOCX files.
-* Store file metadata and extracted text.
+* Upload PDF, DOCX, and TXT files.
+* Extract text from supported document formats.
+* Upload supported image formats.
+* Apply OCR to extract readable text from images.
+* Divide extracted content into searchable chunks.
 * Handle unsupported files and extraction errors.
 
-### Phase 3 — Database Integration
+### Phase 3 — Database Integration (Implemented)
 
-* Store file names, paths, file types, and extracted text in MySQL.
+* Store document metadata and extracted text in PostgreSQL.
+* Store document chunks separately for retrieval.
 * Retrieve document information during searches.
-* Prevent duplicate records where practical.
-* Allow users to remove document records and manage indexed files.
+* Prevent duplicate uploads using SHA-256 hashes.
+* Maintain search history.
+* Allow users to preview and delete indexed documents.
 
-### Phase 4 — Semantic Search
+### Phase 4 — Relevance-Based Search (Implemented)
 
-* Convert document text and search queries into numerical representations called embeddings.
-* Compare the meaning of the query with the meaning of stored document content.
-* Rank semantically relevant results.
-* Combine keyword matching and semantic similarity where appropriate.
-* Display a human-readable explanation for each result.
+* Represent document passages using TF-IDF numerical features.
+* Compare search queries with indexed passages using cosine similarity.
+* Combine similarity scoring with keyword matching.
+* Rank relevant results.
+* Display matching excerpts and relevance explanations.
 
-Semantic search is a planned enhancement; it will be implemented and tested after basic keyword search works.
+Neural embeddings and advanced semantic retrieval are possible future enhancements. The current search implementation uses TF-IDF, cosine similarity, and keyword matching; it should not be described as a neural-embedding search system.
 
-### Phase 5 — Frontend and Integration
+### Phase 5 — Frontend and Application Integration (Implemented / Improving)
 
-* Build a React user interface.
-* Add a search bar and file upload component.
-* Display ranked results and match explanations.
-* Connect the frontend to the Flask backend using REST APIs.
-* Test the complete application.
+* Build the user interface using HTML, CSS, and vanilla JavaScript.
+* Provide a landing page and a searchable workspace.
+* Add file upload and document category filters.
+* Display search results and matching excerpts.
+* Provide document previews, search history, uploaded-file views, and timeline information.
+* Connect the interface to the Flask backend through application routes and APIs.
+* Improve responsive behaviour, loading states, and overall performance.
 
 ---
 
 ## 5. Technology Stack
 
-| Component               | Technology                                          | Purpose                                    |
-| ----------------------- | --------------------------------------------------- | ------------------------------------------ |
-| Frontend                | React.js with Vite                                  | User interface                             |
-| Styling                 | CSS / Bootstrap                                     | Responsive design                          |
-| Backend                 | Python with Flask                                   | Application logic and APIs                 |
-| Database                | MySQL                                               | Store document metadata and extracted text |
-| File processing         | Python libraries                                    | Extract text from supported files          |
-| PDF processing          | PyMuPDF or another suitable PDF library             | Read PDF text                              |
-| DOCX processing         | python-docx                                         | Read Word document text                    |
-| Semantic search         | Sentence Transformers or a suitable embedding model | Find related meanings                      |
-| Version control         | Git                                                 | Track code changes                         |
-| Code hosting            | GitHub                                              | Collaborate and review changes             |
-| API testing             | Postman                                             | Test backend endpoints                     |
-| Development environment | VS Code                                             | Write and run code                         |
+| Component               | Technology                                      | Purpose                                         |
+| ----------------------- | ----------------------------------------------- | ----------------------------------------------- |
+| Frontend                | HTML5                                           | Page structure                                  |
+| Styling                 | CSS3                                            | Responsive layout and visual design             |
+| Frontend behaviour      | Vanilla JavaScript                              | Upload, search, filtering, and dynamic updates  |
+| Backend                 | Python with Flask                               | Application logic and backend routes            |
+| Database                | PostgreSQL 19                                   | Persistent document, chunk, and history storage |
+| Database driver         | psycopg2-binary                                 | Python-to-PostgreSQL connectivity                |
+| Environment configuration | python-dotenv                                | Load database settings from environment files    |
+| Document processing     | Python libraries                                | Extract text from supported documents           |
+| PDF processing          | PyMuPDF                                         | Read PDF content                                |
+| DOCX processing         | python-docx                                     | Read Word document content                      |
+| Image text extraction   | OCR                                             | Extract readable text from supported images     |
+| Search and ranking      | TF-IDF, cosine similarity, keyword matching     | Retrieve and rank relevant content              |
+| Duplicate detection     | SHA-256                                         | Identify duplicate file content                 |
+| Version control         | Git                                             | Track code changes                              |
+| Code hosting            | GitHub                                          | Store and collaborate on project code           |
+| Development environment | Visual Studio Code                              | Write, run, and debug the application            |
 
-The exact libraries and versions will be finalized during implementation.
+The installed package versions are maintained in `backend/requirements.txt`.
 
 ---
 
 ## 6. System Workflow
 
-The planned workflow is:
+The current workflow is:
 
-1. The user uploads supported documents.
-2. The backend validates the uploaded files.
-3. The file-processing module extracts text from each document.
-4. The system stores document information and extracted text in MySQL.
-5. The user enters a search query.
-6. The frontend sends the query to the Flask backend.
-7. The search module compares the query with indexed documents.
-8. The system ranks relevant results.
-9. The frontend displays filenames, relevant text snippets, and match explanations.
-10. The user can identify and open the relevant document.
+1. The user opens RecallQ and enters the workspace.
+2. The user uploads supported documents or images.
+3. The backend validates the uploaded files.
+4. The system calculates a SHA-256 hash to check for duplicate content.
+5. The file-processing module extracts text from documents and applies OCR to supported images.
+6. Extracted text is divided into smaller searchable chunks.
+7. Document information, extracted text, chunks, and metadata are stored in PostgreSQL.
+8. After successful processing, original PDF, DOCX, and TXT uploads are deleted. Image originals are currently retained for image previews.
+9. The user enters a search query.
+10. The search module compares the query with indexed content using TF-IDF, cosine similarity, and keyword matching.
+11. The system ranks relevant results and prepares matching excerpts.
+12. The workspace displays the results and available document information.
+13. The user can preview or delete an indexed document and manage search history.
 
-**Planned architecture:**
+**System architecture:**
 
 ```
 User
   |
   v
-React Frontend
+HTML / CSS / JavaScript Frontend
   |
-  | HTTP / REST API
+  | HTTP Requests
   v
-Flask Backend
+Python Flask Backend
   |
-  +---- File Processing Module
+  +---- File Upload and Validation
+  |
+  +---- Document Text Extraction
+  |
+  +---- Image OCR
+  |
+  +---- Text Chunking
   |
   +---- Search and Ranking Module
+  |       |
+  |       +---- TF-IDF
+  |       +---- Cosine Similarity
+  |       +---- Keyword Matching
   |
-  +---- Semantic Search Module (later phase)
-  |
-  v
-MySQL Database
-  |
-  v
-Ranked Results and Match Explanations
+  +---- Document and Search History Operations
   |
   v
-React Frontend
+PostgreSQL Database
+  |
+  v
+Ranked Results and Matching Excerpts
+  |
+  v
+RecallQ Workspace
 ```
 
 ---
 
 ## 7. Project Folder Structure
 
-We will develop the application using separate frontend and backend folders.
+The application is organized into backend, frontend template, styling, and JavaScript components.
 
 ```
-RecallQ/
-|
-|-- frontend/
-|   |-- src/
-|   |-- public/
-|   |-- package.json
-|   |-- index.html
-|   `-- vite.config.js
+RecallQ-Team/
 |
 |-- backend/
 |   |-- app.py
-|   |-- routes/
-|   |-- services/
-|   |-- database/
-|   |-- uploads/
 |   |-- requirements.txt
-|   `-- .env.example
-|
-|-- docs/
-|   |-- project-plan.md
-|   |-- api-documentation.md
-|   `-- testing.md
+|   |-- .env
+|   |
+|   |-- database/
+|   |   |-- connection.py
+|   |   |-- storage.py
+|   |   `-- __init__.py
+|   |
+|   |-- services/
+|   |   |-- chunker.py
+|   |   |-- extractor.py
+|   |   |-- privacy.py
+|   |   |-- search_engine.py
+|   |   `-- __init__.py
+|   |
+|   |-- templates/
+|   |   |-- base.html
+|   |   |-- landing.html
+|   |   |-- workspace.html
+|   |   `-- document_preview.html
+|   |
+|   |-- static/
+|   |   |-- css/
+|   |   |   |-- intro.css
+|   |   |   |-- landing.css
+|   |   |   |-- style.css
+|   |   |   `-- workspace.css
+|   |   |
+|   |   `-- js/
+|   |       |-- intro.js
+|   |       |-- landing-preview.js
+|   |       |-- script.js
+|   |       `-- workspace.js
+|   |
+|   `-- uploads/
 |
 |-- .gitignore
 `-- README.md
 ```
 
-This is the planned structure. Folders and files will be created when the corresponding development stage begins.
+* `backend/`: Flask application and backend dependencies.
+* `backend/database/`: PostgreSQL connection and document storage operations.
+* `backend/services/`: Text extraction, chunking, privacy-related processing, and search logic.
+* `backend/templates/`: HTML templates for the landing page, workspace, and document preview.
+* `backend/static/css/`: Stylesheets for the application interface.
+* `backend/static/js/`: JavaScript for frontend interactions.
+* `backend/uploads/`: Local working directory for uploaded files retained during processing and supported image previews.
+* `.gitignore`: Prevent local configuration, secrets, virtual environments, and other excluded files from being committed.
 
-* `frontend/`: React components, pages, styling, and API integration.
-* `backend/`: Flask application and API routes.
-* `backend/services/`: File extraction, search, and ranking logic.
-* `backend/database/`: Database connection and database operations.
-* `backend/uploads/`: Local uploaded files during development; actual user files will not be committed to GitHub.
-* `docs/`: Project planning, API documentation, and testing records.
-* `.gitignore`: Prevent local configuration, secrets, environments, and uploaded files from being committed.
+The `.env` file is local configuration and must not be committed. Use an example configuration file when sharing setup instructions.
 
 ---
 
 ## 8. Team Members and Responsibilities
 
-The team has three members. Each member will own a major area while coordinating with the other members.
+The team has three members. Each member owns a major area while coordinating with the other members.
 
 ### Member 1 — Payal Kumari: Backend and Integration
 
-**Primary responsibility:** Flask backend and integration of application components.
+**Primary responsibility:** Backend development and application integration.
 
 Tasks:
 
-* Set up the Flask application.
-* Learn Flask routes and REST API fundamentals.
-* Implement the search API.
-* Develop keyword matching and result ranking with explanations.
-* Coordinate frontend-backend integration.
-* Test APIs using Postman.
-* Review pull requests and help resolve integration issues.
+* Develop and maintain Flask backend functionality.
+* Work on application routes and backend integration.
+* Coordinate frontend-backend communication.
+* Help test application workflows and resolve integration issues.
+* Review code changes and coordinate team development.
 
-Initial branch: `payal`
+### Member 2 — Nitish Kumar Yadav: Frontend Developer
 
-### Member 2 — Nitish Yadav: Frontend Developer
-
-**Primary responsibility:** React user interface.
+**Primary responsibility:** Frontend interface and user experience.
 
 Tasks:
 
-* Set up the React project using Vite.
-* Create the home page and search interface.
-* Build the search bar and upload form.
-* Design the search results list.
-* Display filenames, text snippets, and match explanations.
-* Add loading, empty-result, and error states.
-* Connect the interface to Flask APIs.
-* Test the interface with different queries and results.
+* Develop the landing page and workspace interface.
+* Build the search interface and upload interactions.
+* Create responsive layouts using HTML and CSS.
+* Implement frontend behaviour using vanilla JavaScript.
+* Display search results, matching excerpts, uploaded files, and timeline information.
+* Improve loading, empty-result, and error states.
+* Integrate frontend components with Flask routes.
 
-Initial branch: `member2`
+### Member 3 — Rahematullah: File Processing and Database
 
-### Member 3 — File Processing and Database Developer
-
-**Primary responsibility:** Document extraction and data storage.
+**Primary responsibility:** Document processing and database-related development.
 
 Tasks:
 
-* Research text extraction from TXT, PDF, and DOCX files.
-* Implement document validation and text extraction.
-* Design the MySQL database schema.
-* Create tables and database operations.
-* Store document metadata and extracted text.
-* Handle unsupported files, empty documents, and extraction errors.
-* Coordinate with the backend developer on how extracted documents will be searched.
-
-Initial branch: `member3`
+* Work on supported document and image processing.
+* Implement or maintain text extraction and OCR workflows.
+* Work on text chunking and indexed content.
+* Design and maintain PostgreSQL data storage.
+* Coordinate database operations with the backend.
+* Help test file processing and retrieval workflows.
 
 **Team rule:** Responsibilities identify ownership, not isolation. All members should understand the overall workflow, review one another's work, and help test the complete application.
 
@@ -308,14 +360,13 @@ Initial branch: `member3`
 
 ## 9. Git and GitHub Collaboration Workflow
 
-We will use Git branches so team members can work independently without immediately changing the shared `main` branch.
+We use Git branches so team members can work independently and review changes before they are merged into the shared project.
 
 ### Main branches
 
 * `main`: Shared, integrated project code.
-* `payal`: Payal's working branch.
-* `member2`: Member 2's working branch.
-* `member3`: Member 3's working branch.
+* `Nitish_Yadav`: Nitish's working branch.
+* Other team members should use their agreed individual working branches.
 
 Each member should normally work on their own branch. Additional feature branches can be created when necessary.
 
@@ -328,42 +379,25 @@ git clone https://github.com/payalgit933/RecallQ.git
 cd RecallQ
 ```
 
-Open the cloned folder in VS Code.
+Open the cloned project folder in VS Code.
 
-### Step 2 — Create a personal branch
+### Step 2 — Switch to your working branch
 
-Each member should create their own branch from the latest `main` branch.
-
-```
-git switch main
-git pull origin main
-```
-
-Payal:
+For Nitish:
 
 ```
-git switch -c payal
+git switch Nitish_Yadav
+git pull origin Nitish_Yadav
 ```
 
-Member 2:
-
-```
-git switch -c member2
-```
-
-Member 3:
-
-```
-git switch -c member3
-```
-
-If your personal branch already exists, switch to it instead of creating it again:
+For another team member, switch to the branch assigned to them:
 
 ```
 git switch your-branch-name
+git pull origin your-branch-name
 ```
 
-Replace `your-branch-name` with your actual branch name.
+Replace `your-branch-name` with the actual branch name. If the branch does not exist locally, it may need to be checked out from the remote repository.
 
 ### Step 3 — Make and commit changes
 
@@ -384,25 +418,19 @@ Use a clear commit message that describes the change.
 
 ### Step 4 — Push your branch
 
-Payal:
+For Nitish:
 
 ```
-git push -u origin payal
+git push origin Nitish_Yadav
 ```
 
-Member 2:
+For another team member:
 
 ```
-git push -u origin member2
+git push origin your-branch-name
 ```
 
-Member 3:
-
-```
-git push -u origin member3
-```
-
-The `-u` option sets the upstream branch for the first push. Subsequent pushes can normally use `git push`.
+The first push of a new local branch may use `git push -u origin your-branch-name` to set its upstream branch.
 
 ### Step 5 — Create a pull request
 
@@ -411,143 +439,165 @@ On GitHub:
 1. Open the RecallQ repository.
 2. Select Pull requests.
 3. Click New pull request.
-4. Set the base branch to `main`.
-5. Set the compare branch to the branch containing your changes.
-6. Review the changes and create the pull request.
-7. Ask another team member to review it.
-8. Merge the pull request after the changes are approved and tested.
+4. Select the intended base branch and compare branch.
+5. Review the changes and create the pull request.
+6. Ask another team member to review it.
+7. Merge the pull request after the changes are approved and tested.
 
-### Step 6 — Update the local main branch
+The target branch should be agreed by the team before creating the pull request. Do not assume that every working branch should be merged directly into `main`.
 
-After a pull request is merged, each member should update their local `main`:
+### Step 6 — Update your working branch
 
-```
-git switch main
-git pull origin main
-```
-
-Before starting a new task, create a new working branch from the updated `main`, or update your existing feature branch carefully.
+Before starting a new task, update your local branch carefully and coordinate with the team if shared changes have been merged.
 
 ### Important Git rules
 
+* Check the current branch using `git branch` before making changes.
 * Save your work before switching branches.
 * Commit only the changes you intend to include.
-* Do not commit `.env` files, API keys, passwords, virtual environments, or uploaded user documents.
+* Do not commit `.env` files, database passwords, virtual environments, or uploaded user documents.
 * Avoid having multiple people edit the same files unnecessarily.
-* Pull requests should target `main`.
+* Review pull requests before merging.
 * Do not force-push shared branches.
 * If a merge conflict occurs, discuss it with the team before resolving it.
-* Do not merge unfinished or untested features into `main`.
+* Do not merge unfinished or untested features into the shared branch.
 
 ---
 
 ## 10. Development Roadmap
 
-We will complete the project in small, testable milestones.
+The project is being developed in small, testable milestones.
 
-| Milestone | Work                           | Completion criteria                                                |
-| --------- | ------------------------------ | ------------------------------------------------------------------ |
-| 1         | Project planning and Git setup | Shared README, working branches, and team workflow                 |
-| 2         | Backend and frontend skeletons | Flask and React applications run locally                           |
-| 3         | Basic keyword search           | Search finds matching text in sample TXT files                     |
-| 4         | Search result explanations     | Results display relevant matching snippets                         |
-| 5         | PDF and DOCX support           | Text is extracted from supported documents                         |
-| 6         | MySQL integration              | Document metadata and extracted text are stored and retrieved      |
-| 7         | Frontend integration           | Search interface works with the Flask API                          |
-| 8         | Semantic search                | Related-meaning queries can retrieve relevant documents            |
-| 9         | Testing and error handling     | Main workflows and common errors are tested                        |
-| 10        | Documentation and presentation | Final report, screenshots, workflow diagram, and demo are prepared |
+| Milestone | Work                              | Completion criteria                                                |
+| --------- | --------------------------------- | ------------------------------------------------------------------ |
+| 1         | Project planning and Git setup    | Shared repository, README, and team workflow                        |
+| 2         | Application interface             | Landing page and workspace available                               |
+| 3         | Backend and database foundation   | Flask application connected to PostgreSQL                          |
+| 4         | File upload and validation        | Supported documents and images can be uploaded                     |
+| 5         | Document and image processing     | Text extraction, OCR, and chunking work                             |
+| 6         | Search and retrieval              | Indexed content can be searched and ranked                         |
+| 7         | Result presentation               | Matching excerpts and relevance explanations are displayed         |
+| 8         | Memory management                 | Preview, deletion, uploaded-file views, and search history work     |
+| 9         | Testing and performance           | Main workflows, edge cases, and larger libraries are tested        |
+| 10        | Documentation and presentation    | Final report, screenshots, workflow diagram, and demo are prepared |
 
-The milestones may be adjusted based on progress and project deadlines.
+The milestones may be adjusted based on progress and project deadlines. Advanced semantic retrieval, deployment, authentication, and other enhancements may be considered as future work.
 
 ---
 
-## 11. Initial MVP Scope
+## 11. Current MVP Scope
 
-To avoid making the first version too complicated, the first working version will support:
+The current functional core of RecallQ includes:
 
-* A few sample TXT documents.
-* A basic keyword search input.
-* Case-insensitive text matching.
-* A list of matching filenames.
-* A short matching text snippet.
-* A simple explanation of why each result was returned.
+* A landing page and searchable workspace.
+* Upload support for PDF, DOCX, TXT, PNG, JPG, and JPEG files.
+* Text extraction from supported document formats.
+* OCR-based text extraction from supported images.
+* Text chunking and persistent indexed content.
+* PostgreSQL storage for document information and chunks.
+* SHA-256 duplicate detection.
+* TF-IDF and cosine-similarity-based retrieval with keyword matching.
+* Ranked search results with matching excerpts and relevance information.
+* Document preview and deletion.
+* Uploaded-file listing and timeline interface.
+* Search history with a clear-history option.
 
-The initial MVP does not require semantic search, authentication, cloud deployment, or advanced AI features. Those can be considered after the basic workflow is functional.
+The current MVP focuses on reliable information retrieval. It is not intended to act as a permanent file-storage drive. Original PDF, DOCX, and TXT uploads are deleted after successful processing, while extracted searchable memory is retained. Image originals are currently retained to support image previews.
 
 ---
 
 ## 12. Testing Plan
 
-We will test the system using realistic cases.
+The application should be tested using realistic documents, images, and search queries.
 
-| Test case                          | Expected behaviour                                                           |
-| ---------------------------------- | ---------------------------------------------------------------------------- |
-| Search for an existing word        | Matching documents are displayed                                             |
-| Search with different letter cases | Case-insensitive matches are found                                           |
-| Search for a phrase                | Documents containing the phrase are returned                                 |
-| Search for an absent word          | A clear no-results message appears                                           |
-| Search an empty query              | The system asks for a search term                                            |
-| Upload an unsupported file         | The system displays an error                                                 |
-| Upload an empty document           | The system handles it without crashing                                       |
-| Search after adding a document     | The new document can be found                                                |
-| Search using related meanings      | Semantic search retrieves relevant results after that feature is implemented |
+| Test case                            | Expected behaviour                                                    |
+| ------------------------------------ | --------------------------------------------------------------------- |
+| Upload a supported PDF               | Text is extracted and indexed                                          |
+| Upload a supported DOCX              | Document text is extracted and indexed                                 |
+| Upload a supported TXT               | Text is extracted and indexed                                          |
+| Upload a supported image             | OCR is attempted and extracted text is indexed when available         |
+| Upload duplicate file content        | SHA-256 duplicate detection prevents redundant processing             |
+| Search for an existing word          | Relevant indexed documents are displayed                              |
+| Search with different letter cases   | Matching is not dependent on letter case                               |
+| Search for a phrase                  | Relevant passages are returned where the content matches              |
+| Search for an absent word            | A clear no-results message appears                                     |
+| Search an empty query                | The system handles the empty query safely                              |
+| Upload an unsupported file           | The system displays an appropriate error                               |
+| Preview an indexed document          | The document preview or available extracted content is displayed      |
+| Delete an indexed document           | Its database record and associated chunks are removed                 |
+| Open search history                  | Previously saved searches are displayed                               |
+| Clear search history                 | Search history is removed after the user requests it                   |
+| Restart the application              | Persisted document memory remains available                            |
+
+Testing should be repeated after significant backend, database, or frontend changes.
 
 ---
 
 ## 13. Security and Privacy Considerations
 
-RecallQ is intended to search personal documents, so file handling and privacy are important.
+RecallQ processes personal documents and images, so file handling and privacy are important.
 
 * Validate file types and sizes before processing.
-* Use parameterized SQL queries.
+* Use parameterized SQL queries for database operations.
 * Keep database credentials and secrets in environment variables.
-* Do not upload personal documents or credentials to the public repository.
-* Keep the local upload directory out of Git.
+* Never commit `.env` files, passwords, or private documents to GitHub.
+* Keep local upload data out of the public repository.
 * Handle malformed files and extraction failures safely.
 * Restrict access to uploaded files and prevent unsafe file paths.
 * Use test documents during development.
-* If deployment or multi-user access is introduced, implement appropriate authentication, authorization, and file isolation.
+* Delete original PDF, DOCX, and TXT uploads after successful processing.
+* Retain extracted text, chunks, metadata, and search indexes so users can search their information later.
+* Do not delete searchable memory merely because a user logs out, closes the browser, or leaves the website.
+* Keep search history until the user chooses to clear it.
+* Provide document deletion so users can remove indexed information they no longer want.
+* Before multi-user deployment, implement authentication, authorization, and strict user-level data isolation.
+* Explain data retention and backup policies before production deployment.
 
-These protections will be implemented and tested as the project develops.
+The current implementation is a development project. Production deployment requires additional security review, access controls, and privacy testing.
 
 ---
 
 ## 14. Expected Outcome
 
-The expected outcome is a working web application that allows users to locate personal documents by searching the information contained inside them.
+The expected outcome is a working web application that helps users retrieve personal information by searching the content of their documents and images instead of relying only on filenames or folder locations.
 
-The application will initially demonstrate keyword-based search with clear explanations. Later versions will support more document formats, database storage, and semantic search.
-
-The project will also demonstrate practical skills in React, Flask, Python, MySQL, REST APIs, Git, GitHub collaboration, document processing, and software testing.
+RecallQ processes uploaded files, stores searchable extracted information, ranks relevant passages, and presents matching excerpts to the user. The project demonstrates practical implementation of web development, Python, Flask, PostgreSQL, document processing, OCR, information retrieval, and GitHub collaboration.
 
 ---
 
 ## 15. Current Project Status
 
 * [x] GitHub repository created.
-* [x] Team collaborators invited and roles established.
-* [x] Local branches created and basic Git workflow practiced.
-* [x] Initial project README and architectural plan prepared.
-* [x] Landing page with cinematic intro developed and merged.
-* [x] Workspace frontend integrated with Flask backend.
-* [x] Multi-format document upload (PDF, DOCX, TXT) implemented.
-* [x] Text extraction pipeline with robust error handling implemented.
-* [x] Semantic chunking and passage indexing implemented.
-* [x] Document database storage architecture (`metadata.json`) with SHA-256 deduplication.
-* [x] Privacy-by-design policy implemented (raw uploads automatically purged after indexing).
-* [x] Natural language semantic + keyword hybrid search engine implemented.
-* [x] Explainable AI retrieval (relevance %, highlighted excerpts, reason why matched) implemented.
-* [x] Document memory preview route implemented.
-* [x] Automated test suite created (12/12 unit and integration tests passing).
-* [x] Sample dataset and Review 2 demonstration workflow prepared.
+* [x] Team collaboration and working-branch workflow established.
+* [x] Landing page and workspace interface developed.
+* [x] Frontend implemented using HTML, CSS, and vanilla JavaScript.
+* [x] Flask backend integrated with the frontend.
+* [x] PostgreSQL database configured.
+* [x] Document metadata and extracted content stored in PostgreSQL.
+* [x] Document chunks stored and retrieved from the database.
+* [x] PDF, DOCX, and TXT text extraction implemented.
+* [x] Supported image upload and OCR processing implemented.
+* [x] SHA-256 duplicate detection implemented.
+* [x] TF-IDF, cosine similarity, and keyword-based search implemented.
+* [x] Ranked search results and matching excerpts implemented.
+* [x] Document preview functionality implemented.
+* [x] Document deletion functionality implemented.
+* [x] Search history retrieval and clearing implemented.
+* [x] Uploaded-file listing and timeline interface implemented.
+* [x] Privacy handling for original PDF, DOCX, and TXT uploads implemented.
+* [ ] Initial workspace loading and large-library performance improvements.
+* [ ] Complete end-to-end testing across different browsers and file collections.
+* [ ] Production deployment and multi-user security review.
+* [ ] Final project report, screenshots, and presentation preparation.
 
-*The checklist reflects planned work and should be updated as tasks are actually completed.*
+*The checklist reflects the current development status and should be updated as implementation and testing progress.*
 
 ---
 
 ## 16. Conclusion
 
-RecallQ aims to make personal document retrieval easier by helping users search for information they remember instead of relying only on filenames or folder locations.
+RecallQ aims to make personal information retrieval easier by helping users search for what they remember instead of relying on filenames or folder locations.
 
-The team will develop the project incrementally, maintain shared code through GitHub, test every milestone, and document the implementation as the system evolves.
+The project combines document processing, OCR, database storage, and relevance-based search in a web application. The team will continue developing the system incrementally, testing each major workflow, improving performance and privacy, and documenting the implementation as the project evolves.
+
+
