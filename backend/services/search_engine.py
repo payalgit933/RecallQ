@@ -1,432 +1,833 @@
 """
-Natural Language Search Engine & Explainability Module for RecallQ.
+RecallQ search engine.
 
-Uses TF-IDF vector similarity, keyword matching, and explainable retrieval.
-Supports document chunks stored as either strings (PostgreSQL) or dictionaries
-(legacy storage format).
+Hybrid lexical retrieval, no paid or external services:
+
+* TF-IDF (scikit-learn) cosine similarity over chunk text, using stemmed
+  unigrams + bigrams, so "graduation", "graduate" and "graduated" match.
+* Term coverage weighted by IDF: rare, specific words count for more.
+* Partial matching: a query word matches words that start with it
+  ("eligib" -> "eligibility").
+* Exact phrases: text in "double quotes" must appear in the passage.
+  Excluded words: -word removes documents containing it.
+* Adjacency bonus when query words appear next to each other in order.
+* Results are grouped per document, with the best passages, character
+  spans to highlight, and a plain explanation of why each one matched.
+
+Relevance percentages are the real combined score (0-100). There is no
+artificial floor: weak matches show low numbers.
+
+Indexes are built once per user and cached until that user's documents
+change (see ``SearchIndexCache``).
 """
 
+import bisect
+import difflib
 import math
 import re
-from typing import Any, Dict, List, Tuple
+import threading
+import unicodedata
+from collections import OrderedDict
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+# ----------------------------------------------------------------------
+# Text analysis
+# ----------------------------------------------------------------------
 
-# Conversational stop phrases commonly used in natural language retrieval requests
+STOP_WORDS = {
+    "a", "about", "above", "after", "again", "against", "all", "am", "an",
+    "and", "any", "are", "as", "at", "be", "because", "been", "before",
+    "being", "below", "between", "both", "but", "by", "can", "cannot",
+    "could", "did", "do", "does", "doing", "down", "during", "each", "few",
+    "for", "from", "further", "had", "has", "have", "having", "he", "her",
+    "here", "hers", "herself", "him", "himself", "his", "how", "i", "if",
+    "in", "into", "is", "it", "its", "itself", "just", "me", "more", "most",
+    "my", "myself", "no", "nor", "not", "of", "off", "on", "once", "only",
+    "or", "other", "our", "ours", "ourselves", "out", "over", "own", "same",
+    "she", "should", "so", "some", "such", "than", "that", "the", "their",
+    "theirs", "them", "themselves", "then", "there", "these", "they", "this",
+    "those", "through", "to", "too", "under", "until", "up", "very", "was",
+    "we", "were", "what", "when", "where", "which", "while", "who", "whom",
+    "why", "will", "with", "would", "you", "your", "yours", "yourself",
+    "yourselves",
+}
+
+# Words people use to ask for things, not to describe the content.
 QUERY_FILLER_WORDS = {
-    "find", "search", "show", "get", "locate", "where", "is", "are", "which",
-    "the", "a", "an", "my", "our", "me", "please", "can", "you", "about",
-    "containing", "having", "with", "document", "documents", "file", "files",
-    "pdf", "docx", "txt", "text", "notes", "info", "information", "details"
+    "find", "search", "show", "get", "locate", "look", "looking", "please",
+    "document", "documents", "file", "files", "doc", "docs", "pdf", "docx",
+    "txt", "image", "images", "photo", "screenshot", "containing", "contains",
+    "mentioned", "mentioning", "remember", "saved", "somewhere", "info",
+    "information", "details", "related",
 }
 
-ENGLISH_STOP_WORDS = {
-    "a", "about", "above", "after", "again", "against", "all", "am", "an", "and",
-    "any", "are", "aren't", "as", "at", "be", "because", "been", "before", "being",
-    "below", "between", "both", "but", "by", "can't", "cannot", "could", "couldn't",
-    "did", "didn't", "do", "does", "doesn't", "doing", "don't", "down", "during",
-    "each", "few", "for", "from", "further", "had", "hadn't", "has", "hasn't",
-    "have", "haven't", "having", "he", "he'd", "he'll", "he's", "her", "here",
-    "here's", "hers", "herself", "him", "himself", "his", "how", "how's", "i",
-    "i'd", "i'll", "i'm", "i've", "if", "in", "into", "is", "isn't", "it", "it's",
-    "its", "itself", "let's", "me", "more", "most", "mustn't", "my", "myself",
-    "no", "nor", "not", "of", "off", "on", "once", "only", "or", "other", "ought",
-    "our", "ours", "ourselves", "out", "over", "own", "same", "shan't", "she",
-    "she'd", "she'll", "she's", "should", "shouldn't", "so", "some", "such",
-    "than", "that", "that's", "the", "their", "theirs", "them", "themselves",
-    "then", "there", "there's", "these", "they", "they'd", "they'll", "they're",
-    "they've", "this", "those", "through", "to", "too", "under", "until", "up",
-    "very", "was", "wasn't", "we", "we'd", "we'll", "we're", "we've", "were",
-    "weren't", "what", "what's", "when", "when's", "where", "where's", "which",
-    "while", "who", "who's", "whom", "why", "why's", "with", "won't", "would",
-    "wouldn't", "you", "you'd", "you'll", "you're", "you've", "your", "yours",
-    "yourself", "yourselves"
+TYPE_HINTS = {
+    "pdf": "pdf",
+    "docx": "docx",
+    "word": "docx",
+    "txt": "txt",
+    "notes": "txt",
+    "image": "image",
+    "images": "image",
+    "photo": "image",
+    "screenshot": "image",
+    "picture": "image",
 }
 
+FILE_TYPE_EXTENSIONS = {
+    "pdf": {".pdf"},
+    "docx": {".docx"},
+    "txt": {".txt", ".md"},
+    "image": {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"},
+}
+FILE_TYPE_EXTENSIONS["document"] = (
+    FILE_TYPE_EXTENSIONS["pdf"] | FILE_TYPE_EXTENSIONS["docx"] | FILE_TYPE_EXTENSIONS["txt"]
+)
 
-def _get_chunk_text(chunk: Any) -> str:
-    """Return text from either a string chunk or a legacy dictionary chunk."""
-    if isinstance(chunk, dict):
-        value = chunk.get("text", "")
-    else:
-        value = chunk
-
-    if value is None:
-        return ""
-    return str(value)
+# Unicode-aware words: letters and digits of any script, plus the combining
+# vowel signs of Indic scripts (Devanagari, Bengali ... Sinhala), which Python's
+# \w does not include. "_" separates words.
+_WORD_CHARS = r"(?:[^\W_]|[\u0300-\u036F\u0900-\u0DFF])+"
+_TOKEN = re.compile(_WORD_CHARS)
+_WORD_SPAN = re.compile(_WORD_CHARS)
+_LATIN_ACCENTS = re.compile(r"[\u0300-\u036F]")
 
 
-def _get_document_text(value: Any) -> str:
-    """Normalize optional document text fields to a string."""
-    return "" if value is None else str(value)
-
-
-def preprocess_query(query: str) -> Dict[str, Any]:
+def fold(text: str) -> str:
     """
-    Parse a user's natural language query into clean tokens,
-    identifying key search terms and removing conversational fillers.
+    Case- and accent-insensitive form used for every comparison:
+    "Résumé" == "resume", "CAFÉ" == "cafe". Indic vowel signs are kept.
     """
-    clean_query = query.strip()
-    words = re.findall(r"\b[A-Za-z0-9_%+-]+\b", clean_query.lower())
 
-    content_terms = [
-        word for word in words
-        if word not in QUERY_FILLER_WORDS and word not in ENGLISH_STOP_WORDS
+    text = unicodedata.normalize("NFKD", text or "")
+    text = _LATIN_ACCENTS.sub("", text)
+    return unicodedata.normalize("NFC", text).casefold()
+
+# (suffix, replacement) - first match wins. Conservative on purpose.
+_SUFFIX_RULES = (
+    ("ational", "ate"), ("ization", "ize"), ("ations", "ate"), ("ation", "ate"),
+    ("ilities", "le"), ("ility", "le"), ("ities", "ity"), ("sses", "ss"),
+    ("ies", "y"), ("ings", ""), ("ing", ""), ("ions", ""), ("ion", ""),
+    ("ments", "ment"), ("edly", ""), ("ed", ""), ("ss", "ss"), ("us", "us"),
+    ("is", "is"), ("s", ""),
+)
+
+
+def stem(word: str) -> str:
+    """Light English suffix stripping (no external NLP dependency)."""
+
+    if len(word) <= 4 or not word.isalpha():
+        return word
+
+    for suffix, replacement in _SUFFIX_RULES:
+        if word.endswith(suffix):
+            candidate = word[: -len(suffix)] + replacement
+            if len(candidate) >= 4:
+                word = candidate
+            break
+
+    if len(word) > 4 and word.endswith("e"):
+        word = word[:-1]
+
+    return word
+
+
+def normalize(text: str) -> str:
+    """Lower-case text with '%' spelled out, used for every comparison."""
+
+    return fold(text).replace("%", " percent ")
+
+
+def tokenize(text: str) -> List[str]:
+    return _TOKEN.findall(normalize(text))
+
+
+def analyze(text: str) -> List[str]:
+    """Stemmed content words plus adjacent-word bigrams (for TF-IDF)."""
+
+    stems = [stem(token) for token in tokenize(text) if token not in STOP_WORDS]
+    return stems + [f"{a} {b}" for a, b in zip(stems, stems[1:])]
+
+
+# ----------------------------------------------------------------------
+# Query parsing
+# ----------------------------------------------------------------------
+
+def parse_query(query: str) -> Dict[str, Any]:
+    raw = (query or "").replace("\x00", "").strip()
+    working = raw
+
+    # -"exact phrase" excludes documents containing that phrase.
+    excluded_phrases = [
+        " ".join(tokenize(phrase))
+        for phrase in re.findall(r'(?:^|\s)-"([^"]+)"', working)
+        if tokenize(phrase)
     ]
+    working = re.sub(r'(?:^|\s)-"[^"]*"', " ", working)
 
-    # If all terms were filtered out, preserve non-stop words.
-    if not content_terms:
-        content_terms = [word for word in words if word not in ENGLISH_STOP_WORDS]
-    if not content_terms:
-        content_terms = words
+    phrases = [
+        " ".join(tokenize(phrase))
+        for phrase in re.findall(r'"([^"]+)"', working)
+        if tokenize(phrase)
+    ]
+    remainder = re.sub(r'"[^"]*"', " ", working)
 
-    # Check for document type hints in query.
-    type_hint = None
-    if "pdf" in words:
-        type_hint = ".pdf"
-    elif "docx" in words or "word" in words:
-        type_hint = ".docx"
-    elif "txt" in words or "text" in words or "note" in words or "notes" in words:
-        type_hint = ".txt"
+    excluded = [
+        stem(token)
+        for word in re.findall(r"(?:^|\s)-([^\s]+)", remainder)
+        for token in tokenize(word)
+    ]
+    remainder = re.sub(r"(?:^|\s)-[^\s]+", " ", remainder)
+
+    words = tokenize(remainder)
+    type_hint = next((TYPE_HINTS[w] for w in words if w in TYPE_HINTS), None)
+
+    terms = [w for w in words if w not in STOP_WORDS and w not in QUERY_FILLER_WORDS]
+    if not terms:
+        terms = [w for w in words if w not in STOP_WORDS] or words
+
+    # Words inside quoted phrases also count as terms for ranking.
+    for phrase in phrases:
+        terms.extend(t for t in phrase.split() if t not in STOP_WORDS)
+
+    unique_terms = list(dict.fromkeys(terms))
 
     return {
-        "raw_query": clean_query,
-        "tokens": words,
-        "content_terms": content_terms,
-        "type_hint": type_hint
+        "raw_query": raw,
+        "terms": unique_terms,
+        "stems": [stem(t) for t in unique_terms],
+        "phrases": phrases,
+        "excluded": excluded,
+        "excluded_phrases": excluded_phrases,
+        "type_hint": type_hint,
     }
 
 
-def compute_keyword_score(
-    doc: Dict[str, Any],
-    query_info: Dict[str, Any]
-) -> Tuple[float, str, List[str]]:
-    """
-    Keyword scoring based on term frequency in filename, extracted text, and chunks.
-    Returns (score [0-1], best_matching_snippet, matched_terms).
-    """
-    content_terms = query_info["content_terms"]
-    if not content_terms:
-        return 0.0, "", []
-
-    name = _get_document_text(doc.get("name", "")).lower()
-    full_text = _get_document_text(doc.get("extracted_text", ""))
-    full_text_lower = full_text.lower()
-    chunks = doc.get("chunks") or []
-
-    matched_terms = []
-    term_frequencies = {}
-
-    for term in content_terms:
-        in_filename = term in name
-        count_in_text = full_text_lower.count(term)
-
-        if in_filename or count_in_text > 0:
-            matched_terms.append(term)
-            term_frequencies[term] = count_in_text + (5 if in_filename else 0)
-
-    if not matched_terms:
-        return 0.0, "", []
-
-    coverage = len(matched_terms) / len(content_terms)
-    total_matches = sum(term_frequencies.values())
-    frequency_factor = min(1.0, math.log(total_matches + 1, 10))
-    base_score = (0.7 * coverage) + (0.3 * frequency_factor)
-
-    if query_info.get("type_hint") and doc.get("extension") == query_info["type_hint"]:
-        base_score = min(1.0, base_score + 0.1)
-
-    # Select the chunk containing the greatest number of query-term occurrences.
-    best_chunk_text = ""
-    best_chunk_score = -1
-
-    for chunk in chunks:
-        chunk_text = _get_chunk_text(chunk)
-        chunk_lower = chunk_text.lower()
-        chunk_score = sum(chunk_lower.count(term) for term in content_terms)
-
-        if chunk_score > best_chunk_score:
-            best_chunk_score = chunk_score
-            best_chunk_text = chunk_text
-
-    if not best_chunk_text and full_text:
-        best_chunk_text = full_text[:300] + ("..." if len(full_text) > 300 else "")
-
-    return base_score, best_chunk_text, matched_terms
+# Kept for compatibility with earlier code and tests.
+def preprocess_query(query: str) -> Dict[str, Any]:
+    info = parse_query(query)
+    return {
+        "raw_query": info["raw_query"],
+        "tokens": tokenize(info["raw_query"]),
+        "content_terms": info["terms"],
+        "type_hint": {
+            "pdf": ".pdf", "docx": ".docx", "txt": ".txt"
+        }.get(info["type_hint"]),
+    }
 
 
-def semantic_search_corpus(
-    documents: List[Dict[str, Any]],
-    query_info: Dict[str, Any]
-) -> List[Dict[str, Any]]:
-    """
-    Perform TF-IDF vector-similarity search across document text and chunks.
+# ----------------------------------------------------------------------
+# Index
+# ----------------------------------------------------------------------
 
-    Falls back to keyword matching if scikit-learn is unavailable or vectorization
-    cannot be performed.
-    """
-    raw_query = query_info["raw_query"]
-    content_terms = query_info["content_terms"]
-    search_query_str = " ".join(content_terms) if content_terms else raw_query
+class SearchIndex:
+    """In-memory index over one user's chunks."""
 
-    use_semantic = True
-    try:
-        from sklearn.feature_extraction.text import TfidfVectorizer
-        from sklearn.metrics.pairwise import cosine_similarity
-    except (ImportError, AttributeError, ModuleNotFoundError):
-        use_semantic = False
+    def __init__(self, records: List[Dict[str, Any]]):
+        self.records = records
+        self.documents: Dict[str, Dict[str, Any]] = {}
+        self.stem_postings: Dict[str, Set[int]] = {}
+        self.raw_postings: Dict[str, Set[int]] = {}
+        self.stem_sequences: List[str] = []
+        self.normalized_texts: List[str] = []
+        self.name_stems: Dict[str, Set[str]] = {}
+        self.vectorizer = None
+        self.matrix = None
 
-    indexed_items = []
-    indexed_texts = []
+        for position, record in enumerate(records):
+            text = record["chunk_text"]
+            tokens = tokenize(text)
+            stems = [stem(t) for t in tokens]
 
-    for doc in documents:
-        doc_name = _get_document_text(doc.get("name", ""))
-        full_text = _get_document_text(doc.get("extracted_text", ""))
-        chunks = doc.get("chunks") or []
-
-        if not full_text.strip():
-            # Keep filename searchable even if text extraction was unavailable.
-            if not doc_name.strip():
-                continue
-            weighted_doc_text = f"{doc_name} {doc_name}"
-        else:
-            weighted_doc_text = f"{doc_name} {doc_name} {full_text}"
-
-        chunk_texts = [
-            _get_chunk_text(chunk).strip()
-            for chunk in chunks
-            if _get_chunk_text(chunk).strip()
-        ]
-
-        sample_snippet = (
-            chunk_texts[0] if chunk_texts
-            else (full_text[:250] if full_text else doc_name)
-        )
-
-        # Add one document-level entry, then one entry per actual chunk.
-        indexed_items.append({
-            "doc": doc,
-            "type": "document",
-            "text": weighted_doc_text,
-            "sample_snippet": sample_snippet
-        })
-        indexed_texts.append(weighted_doc_text)
-
-        for chunk_body in chunk_texts:
-            indexed_items.append({
-                "doc": doc,
-                "type": "chunk",
-                "text": chunk_body,
-                "sample_snippet": chunk_body
-            })
-            indexed_texts.append(chunk_body)
-
-    results = []
-
-    if use_semantic and indexed_texts:
-        try:
-            vectorizer = TfidfVectorizer(
-                ngram_range=(1, 2),
-                stop_words="english",
-                sublinear_tf=True
+            self.normalized_texts.append(" ".join(tokens))
+            self.stem_sequences.append(
+                " " + " ".join(s for t, s in zip(tokens, stems) if t not in STOP_WORDS) + " "
             )
-            tfidf_matrix = vectorizer.fit_transform(indexed_texts)
-            query_vector = vectorizer.transform([search_query_str])
-            similarities = cosine_similarity(query_vector, tfidf_matrix).flatten()
 
-            # Keep the strongest vector match and its snippet for each document.
-            doc_scores: Dict[str, Dict[str, Any]] = {}
-            for index, similarity in enumerate(similarities):
-                item = indexed_items[index]
-                doc = item["doc"]
-                stored_name = doc.get("stored_name")
+            for token, token_stem in zip(tokens, stems):
+                self.raw_postings.setdefault(token, set()).add(position)
+                self.stem_postings.setdefault(token_stem, set()).add(position)
 
-                if stored_name not in doc_scores:
-                    doc_scores[stored_name] = {
-                        "doc": doc,
-                        "semantic_score": 0.0,
-                        "best_snippet": item["sample_snippet"]
-                    }
+            key = record["stored_name"]
+            if key not in self.documents:
+                self.documents[key] = {
+                    k: record.get(k)
+                    for k in (
+                        "document_id", "stored_name", "name", "extension",
+                        "size", "upload_time", "word_count", "ocr_extracted",
+                        "privacy_protected",
+                    )
+                }
+                self.name_stems[key] = {
+                    stem(t) for t in tokenize(record.get("name", "").replace("_", " "))
+                }
 
-                if similarity > doc_scores[stored_name]["semantic_score"]:
-                    doc_scores[stored_name]["semantic_score"] = float(similarity)
-                    doc_scores[stored_name]["best_snippet"] = item["sample_snippet"]
+        texts = [record["chunk_text"] for record in records]
+        if texts:
+            try:
+                from sklearn.feature_extraction.text import TfidfVectorizer
 
-            # Combine vector similarity and keyword score for explainable ranking.
-            for entry in doc_scores.values():
-                doc = entry["doc"]
-                keyword_score, keyword_snippet, matched_terms = compute_keyword_score(
-                    doc, query_info
+                self.vectorizer = TfidfVectorizer(
+                    analyzer=analyze, sublinear_tf=True, norm="l2"
                 )
-                semantic_score = entry["semantic_score"]
+                self.matrix = self.vectorizer.fit_transform(texts)
+                self.idf = dict(
+                    zip(self.vectorizer.get_feature_names_out(), self.vectorizer.idf_)
+                )
+            except ValueError:
+                # Empty vocabulary (e.g. only stop words) - keyword-only mode.
+                self.vectorizer = None
+                self.matrix = None
+                self.idf = {}
+        else:
+            self.idf = {}
 
-                if semantic_score > 0 and keyword_score > 0:
-                    combined_score = (0.6 * semantic_score) + (0.4 * keyword_score)
-                    search_type = "semantic"
-                elif semantic_score > 0:
-                    combined_score = semantic_score
-                    search_type = "semantic"
-                elif keyword_score > 0:
-                    combined_score = keyword_score
-                    search_type = "keyword"
-                else:
-                    continue
+        self.max_idf = max(self.idf.values(), default=1.0)
+        self.vocabulary = sorted(self.raw_postings)
 
-                best_snippet = entry["best_snippet"] or keyword_snippet
+    # ------------------------------------------------------------------
 
-                results.append({
-                    "doc": doc,
-                    "score": combined_score,
-                    "semantic_score": semantic_score,
-                    "keyword_score": keyword_score,
-                    "best_snippet": best_snippet,
-                    "matched_terms": matched_terms,
-                    "search_type": search_type
-                })
+    def _term_matches(self, term: str, term_stem: str) -> Tuple[Set[int], Set[int]]:
+        """Chunks matching a term exactly (stem) and partially (prefix)."""
 
-        except Exception:
-            # If vectorization fails (for example, an empty vocabulary),
-            # preserve search availability through keyword-only retrieval.
-            use_semantic = False
+        exact = set(self.stem_postings.get(term_stem, set()))
+        exact |= self.raw_postings.get(term, set())
 
-    if not use_semantic or not results:
-        results = []
-        for doc in documents:
-            keyword_score, snippet, matched_terms = compute_keyword_score(doc, query_info)
-            if keyword_score > 0:
-                results.append({
-                    "doc": doc,
-                    "score": keyword_score,
-                    "semantic_score": 0.0,
-                    "keyword_score": keyword_score,
-                    "best_snippet": snippet,
-                    "matched_terms": matched_terms,
-                    "search_type": "keyword"
-                })
+        partial: Set[int] = set()
+        if len(term) >= 3:
+            # Vocabulary is sorted, so prefix matches are one contiguous run.
+            position = bisect.bisect_left(self.vocabulary, term)
+            while position < len(self.vocabulary):
+                word = self.vocabulary[position]
+                if not word.startswith(term):
+                    break
+                if word != term:
+                    partial |= self.raw_postings[word]
+                position += 1
+        return exact, partial - exact
 
-    results.sort(key=lambda result: result["score"], reverse=True)
-    return results
+    def suggest(self, terms: Sequence[str]) -> Optional[str]:
+        """'Did you mean' for terms that match nothing."""
 
+        changed = False
+        corrected = []
+        for term in terms:
+            if term in self.raw_postings or len(term) < 4:
+                corrected.append(term)
+                continue
+            close = difflib.get_close_matches(term, self.vocabulary, n=1, cutoff=0.8)
+            if close:
+                corrected.append(close[0])
+                changed = True
+            else:
+                corrected.append(term)
+        return " ".join(corrected) if changed else None
 
-def calibrate_relevance_score(raw_score: float, matched_terms_count: int) -> int:
-    """
-    Calibrate raw vector/hybrid score into a natural percentage (20% - 98%).
-    """
-    base = raw_score * 1.35
-    boost = 0.16 if matched_terms_count >= 2 else (
-        0.08 if matched_terms_count == 1 else 0.0
-    )
-    calibrated = min(0.98, max(0.20, base + boost))
-    return int(round(calibrated * 100))
+    # ------------------------------------------------------------------
 
+    def search(
+        self,
+        query: str,
+        file_type: str = "",
+        date_from: Optional[date] = None,
+        date_to: Optional[date] = None,
+        sort: str = "relevance",
+        page: int = 1,
+        per_page: int = 10,
+        passages_per_document: int = 3,
+        tz_offset_minutes: int = 0,
+    ) -> Dict[str, Any]:
+        """``tz_offset_minutes``: the user's minutes east of UTC, so date
+        filters use the user's calendar day."""
 
-def generate_explanation(
-    doc: Dict[str, Any],
-    query_info: Dict[str, Any],
-    score_pct: int,
-    search_type: str,
-    matched_terms: List[str]
-) -> str:
-    """
-    Generate a natural-language explanation describing why a document matched.
-    """
-    doc_ext = _get_document_text(doc.get("extension", "")).upper().replace(".", "")
-    terms_str = (
-        ", ".join(f"'{term}'" for term in matched_terms[:4])
-        if matched_terms else "semantic intent"
-    )
+        info = parse_query(query)
+        empty = {
+            "query": info["raw_query"], "results": [], "total_results": 0,
+            "page": 1, "per_page": per_page, "pages": 1,
+            "suggestion": None, "parsed": _public_parse(info),
+        }
 
-    if search_type == "semantic":
-        if matched_terms:
-            return (
-                f"Matched with {score_pct}% semantic relevance. This {doc_ext} "
-                f"document discusses {terms_str} matching the context of your "
-                "natural language request."
+        if not info["terms"] and not info["phrases"]:
+            return empty
+
+        allowed_ext = FILE_TYPE_EXTENSIONS.get(file_type)
+
+        def record_allowed(position: int) -> bool:
+            record = self.records[position]
+            if allowed_ext and record["extension"] not in allowed_ext:
+                return False
+            uploaded = _as_date(record.get("upload_time"), tz_offset_minutes)
+            if date_from and uploaded and uploaded < date_from:
+                return False
+            if date_to and uploaded and uploaded > date_to:
+                return False
+            return True
+
+        # --- term matching ------------------------------------------------
+        term_weights = []
+        exact_sets, partial_sets = [], []
+        for term, term_stem in zip(info["terms"], info["stems"]):
+            exact, partial = self._term_matches(term, term_stem)
+            exact_sets.append(exact)
+            partial_sets.append(partial)
+            term_weights.append(self.idf.get(term_stem, self.max_idf))
+
+        total_weight = sum(term_weights) or 1.0
+
+        candidates: Set[int] = set()
+        for exact, partial in zip(exact_sets, partial_sets):
+            candidates |= exact | partial
+
+        # Document-name matches make all of that document's chunks candidates.
+        name_hits = {
+            key for key, stems in self.name_stems.items()
+            if stems & set(info["stems"])
+        }
+        if name_hits:
+            candidates |= {
+                i for i, r in enumerate(self.records) if r["stored_name"] in name_hits
+            }
+
+        if info["phrases"]:
+            candidates = {
+                i for i in (candidates or range(len(self.records)))
+                if all(
+                    f" {p} " in f" {self.normalized_texts[i]} " for p in info["phrases"]
+                )
+            }
+
+        candidates = {i for i in candidates if record_allowed(i)}
+
+        excluded_docs = set()
+        for ex in info["excluded"]:
+            for position in self.stem_postings.get(ex, set()):
+                excluded_docs.add(self.records[position]["stored_name"])
+        for phrase in info["excluded_phrases"]:
+            for position, text in enumerate(self.normalized_texts):
+                if f" {phrase} " in f" {text} ":
+                    excluded_docs.add(self.records[position]["stored_name"])
+        candidates = {
+            i for i in candidates
+            if self.records[i]["stored_name"] not in excluded_docs
+        }
+
+        if not candidates:
+            empty["suggestion"] = self.suggest(info["terms"])
+            return empty
+
+        # --- TF-IDF similarity -------------------------------------------
+        positions = sorted(candidates)
+        similarity = {i: 0.0 for i in positions}
+        if self.vectorizer is not None and info["terms"]:
+            query_vector = self.vectorizer.transform([" ".join(info["terms"])])
+            if query_vector.nnz:
+                scores = (self.matrix[positions] @ query_vector.T).toarray().ravel()
+                similarity = {i: float(s) for i, s in zip(positions, scores)}
+
+        query_sequence = " " + " ".join(
+            s for t, s in zip(info["terms"], info["stems"])
+        ) + " "
+
+        # --- chunk scores -------------------------------------------------
+        chunk_hits: Dict[int, Dict[str, Any]] = {}
+        for i in positions:
+            matched_exact = [
+                info["terms"][k] for k, s in enumerate(exact_sets) if i in s
+            ]
+            matched_partial = [
+                info["terms"][k] for k, s in enumerate(partial_sets) if i in s
+            ]
+            weight = sum(
+                term_weights[k] for k, s in enumerate(exact_sets) if i in s
+            ) + 0.6 * sum(
+                term_weights[k] for k, s in enumerate(partial_sets) if i in s
             )
-        return (
-            f"Matched with {score_pct}% semantic similarity based on conceptual "
-            f"content aligning with your query '{query_info['raw_query']}'."
-        )
+            coverage = weight / total_weight
 
-    return (
-        f"Matched with {score_pct}% relevance based on key content terms "
-        f"({terms_str}) found directly within this {doc_ext} file."
-    )
+            adjacency = 1.0 if (
+                len(info["terms"]) >= 2 and query_sequence in self.stem_sequences[i]
+            ) else 0.0
+            phrase = 1.0 if info["phrases"] else adjacency
+
+            name_cov = 0.0
+            key = self.records[i]["stored_name"]
+            if info["stems"]:
+                name_cov = len(self.name_stems[key] & set(info["stems"])) / len(info["stems"])
+
+            score = (
+                0.45 * similarity[i]
+                + 0.35 * coverage
+                + 0.10 * phrase
+                + 0.10 * name_cov
+            )
+
+            chunk_hits[i] = {
+                "score": score,
+                "coverage": coverage,
+                "similarity": similarity[i],
+                "exact": matched_exact,
+                "partial": matched_partial,
+                "adjacent": adjacency > 0,
+            }
+
+        # --- group by document -------------------------------------------
+        grouped: Dict[str, List[int]] = {}
+        for i, hit in chunk_hits.items():
+            grouped.setdefault(self.records[i]["stored_name"], []).append(i)
+
+        documents = []
+        for key, chunk_positions in grouped.items():
+            chunk_positions.sort(key=lambda i: chunk_hits[i]["score"], reverse=True)
+            best = chunk_hits[chunk_positions[0]]
+
+            matched_anywhere = {
+                term for i in chunk_positions
+                for term in chunk_hits[i]["exact"] + chunk_hits[i]["partial"]
+            }
+            doc_coverage = sum(
+                term_weights[k] for k, t in enumerate(info["terms"]) if t in matched_anywhere
+            ) / total_weight
+
+            document = self.documents[key]
+            type_bonus = 0.03 if info["type_hint"] and document["extension"] in (
+                FILE_TYPE_EXTENSIONS.get(info["type_hint"], set())
+            ) else 0.0
+
+            score = min(1.0, 0.85 * best["score"] + 0.15 * doc_coverage + type_bonus)
+
+            documents.append({
+                "key": key,
+                "score": score,
+                "positions": chunk_positions,
+                "matched_terms": [t for t in info["terms"] if t in matched_anywhere],
+                "doc_coverage": doc_coverage,
+            })
+
+        documents.sort(key=lambda d: d["score"], reverse=True)
+
+        if sort == "newest":
+            documents.sort(key=lambda d: _sort_time(self.documents[d["key"]]), reverse=True)
+        elif sort == "oldest":
+            documents.sort(key=lambda d: _sort_time(self.documents[d["key"]]))
+        elif sort == "name":
+            documents.sort(key=lambda d: (self.documents[d["key"]]["name"] or "").lower())
+
+        total = len(documents)
+        per_page = max(1, min(int(per_page), 50))
+        pages = max(1, math.ceil(total / per_page))
+        page = max(1, min(int(page), pages))
+        window = documents[(page - 1) * per_page: page * per_page]
+
+        highlight_terms = info["terms"]
+        results = []
+        for rank, doc in enumerate(window, start=(page - 1) * per_page + 1):
+            meta = self.documents[doc["key"]]
+            passages = []
+            for i in doc["positions"][:passages_per_document]:
+                record = self.records[i]
+                snippet, spans = build_snippet(
+                    record["chunk_text"], highlight_terms, info["phrases"]
+                )
+                passages.append({
+                    "chunk_index": record["chunk_index"],
+                    "text": snippet,
+                    "highlights": spans,
+                    "score": round(chunk_hits[i]["score"] * 100),
+                })
+
+            best_hit = chunk_hits[doc["positions"][0]]
+            search_type = (
+                "phrase" if info["phrases"] or best_hit["adjacent"]
+                else "partial" if not best_hit["exact"] and best_hit["partial"]
+                else "keyword"
+            )
+            relevance = int(round(doc["score"] * 100))
+
+            results.append({
+                "rank": rank,
+                "document_name": meta["name"],
+                "stored_name": meta["stored_name"],
+                "file_type": meta["extension"],
+                "size": meta.get("size") or 0,
+                "upload_time": _iso(meta.get("upload_time")),
+                "ocr_extracted": bool(meta.get("ocr_extracted")),
+                "relevance_score": relevance,
+                "matching_content": passages[0]["text"] if passages else "",
+                "highlights": passages[0]["highlights"] if passages else [],
+                "best_chunk_index": passages[0]["chunk_index"] if passages else 0,
+                "passages": passages,
+                "matching_chunks": len(doc["positions"]),
+                "matched_terms": doc["matched_terms"],
+                "search_type": search_type,
+                "reason": explain(
+                    meta, info, doc, best_hit, len(doc["positions"]), relevance
+                ),
+            })
+
+        return {
+            "query": info["raw_query"],
+            "results": results,
+            "total_results": total,
+            "page": page,
+            "per_page": per_page,
+            "pages": pages,
+            "suggestion": None,
+            "parsed": _public_parse(info),
+        }
+
+
+# ----------------------------------------------------------------------
+# Snippets, highlights and explanations
+# ----------------------------------------------------------------------
+
+def _matches_term(word: str, terms: Sequence[str], stems: Set[str]) -> bool:
+    lowered = fold(word)
+    if lowered in terms or stem(lowered) in stems:
+        return True
+    return any(len(t) >= 3 and lowered.startswith(t) for t in terms)
+
+
+def find_highlights(
+    text: str, terms: Sequence[str], phrases: Sequence[str] = ()
+) -> List[List[int]]:
+    """Character spans [start, end) of matched words and phrases in text."""
+
+    terms = [t.lower() for t in terms if t]
+    stems = {stem(t) for t in terms}
+    spans: List[List[int]] = []
+
+    if terms:
+        for match in _WORD_SPAN.finditer(text):
+            if _matches_term(match.group(), terms, stems):
+                spans.append([match.start(), match.end()])
+
+        # The index reads "%" as "percent", so highlight it the same way.
+        if "percent" in terms:
+            for match in re.finditer("%", text):
+                spans.append([match.start(), match.end()])
+
+    words = list(_WORD_SPAN.finditer(text))
+    lowered = [normalize(w.group()).strip() for w in words]
+    for phrase in phrases:
+        parts = phrase.split()
+        if not parts:
+            continue
+        for i in range(len(lowered) - len(parts) + 1):
+            if lowered[i:i + len(parts)] == parts:
+                spans.append([words[i].start(), words[i + len(parts) - 1].end()])
+
+    # Merge overlapping or touching spans.
+    spans.sort()
+    merged: List[List[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def build_snippet(
+    text: str,
+    terms: Sequence[str],
+    phrases: Sequence[str] = (),
+    max_len: int = 320,
+) -> Tuple[str, List[List[int]]]:
+    """
+    Pick the window of ``text`` with the most matches and return it with
+    highlight spans relative to the returned snippet.
+    """
+
+    clean = " ".join(str(text or "").split())
+    spans = find_highlights(clean, terms, phrases)
+
+    if len(clean) <= max_len:
+        return clean, spans
+
+    best_start, best_count = 0, -1
+    for start, _ in spans or [[0, 0]]:
+        window_start = max(0, start - 60)
+        count = sum(1 for s, e in spans if s >= window_start and e <= window_start + max_len)
+        if count > best_count:
+            best_start, best_count = window_start, count
+
+    # Snap to word boundaries.
+    if best_start > 0:
+        space = clean.rfind(" ", 0, best_start)
+        best_start = space + 1 if space != -1 else best_start
+    end = min(len(clean), best_start + max_len)
+    if end < len(clean):
+        space = clean.rfind(" ", best_start, end)
+        end = space if space > best_start else end
+
+    prefix = "…" if best_start > 0 else ""
+    suffix = "…" if end < len(clean) else ""
+    snippet = prefix + clean[best_start:end] + suffix
+    offset = len(prefix) - best_start
+
+    local = [
+        [s + offset, e + offset]
+        for s, e in spans
+        if s >= best_start and e <= end
+    ]
+    return snippet, local
 
 
 def highlight_snippet(text: str, terms: List[str], max_len: int = 280) -> str:
-    """
-    Produce a concise snippet focusing around the matched keywords.
-    """
-    if not text:
-        return ""
+    """Compatibility helper: snippet text without spans."""
 
-    clean_text = " ".join(str(text).split())
-    lower_text = clean_text.lower()
+    return build_snippet(text, terms, (), max_len)[0]
 
-    first_pos = len(clean_text)
-    for term in terms:
-        position = lower_text.find(term.lower())
-        if position != -1 and position < first_pos:
-            first_pos = position
 
-    if first_pos == len(clean_text) or first_pos < 60:
-        snippet = clean_text[:max_len]
-        if len(clean_text) > max_len:
-            snippet += "..."
-        return snippet
+def explain(meta, info, doc, best_hit, matching_chunks, relevance) -> str:
+    total_terms = len(info["terms"])
+    found = doc["matched_terms"]
+    parts = []
 
-    start = max(0, first_pos - 40)
-    end = min(len(clean_text), start + max_len)
-    snippet = clean_text[start:end]
+    if info["phrases"]:
+        quoted = ", ".join(f'"{p}"' for p in info["phrases"])
+        parts.append(f"Contains the exact phrase {quoted}.")
 
-    if start > 0:
-        snippet = "..." + snippet
-    if end < len(clean_text):
-        snippet += "..."
+    if total_terms:
+        listed = ", ".join(f"'{t}'" for t in found[:6]) or "none of the words"
+        parts.append(f"Matched {len(found)} of {total_terms} search terms ({listed}).")
 
-    return snippet
+    if best_hit["partial"] and not best_hit["exact"]:
+        parts.append("Some words matched partially (word beginnings).")
+    if best_hit["adjacent"] and not info["phrases"]:
+        parts.append("Your words appear together in the same order.")
+    if matching_chunks > 1:
+        parts.append(f"{matching_chunks} passages in this file match.")
+    if meta.get("ocr_extracted"):
+        parts.append("Text was read from an image with OCR.")
+
+    parts.append(f"Relevance {relevance}% (TF-IDF similarity + term coverage).")
+    return " ".join(parts)
+
+
+def _public_parse(info: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "terms": info["terms"],
+        "phrases": info["phrases"],
+        "excluded": info["excluded"],
+        "excluded_phrases": info["excluded_phrases"],
+        "type_hint": info["type_hint"],
+    }
+
+
+def _as_datetime(value) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, date):
+        moment = datetime(value.year, value.month, value.day)
+    elif isinstance(value, str) and value:
+        try:
+            moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment
+
+
+def _as_date(value, tz_offset_minutes: int = 0) -> Optional[date]:
+    """Calendar day of ``value`` for a user ``tz_offset_minutes`` east of UTC."""
+
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    moment = _as_datetime(value)
+    if moment is None:
+        return None
+    local = moment.astimezone(timezone.utc) + timedelta(minutes=tz_offset_minutes)
+    return local.date()
+
+
+def _sort_time(meta) -> float:
+    moment = _as_datetime(meta.get("upload_time"))
+    return moment.timestamp() if moment else 0.0
+
+
+def _iso(value) -> str:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value or ""
+
+
+# ----------------------------------------------------------------------
+# Per-user index cache
+# ----------------------------------------------------------------------
+
+class SearchIndexCache:
+    """Keeps recently used user indexes; rebuilt when the corpus changes."""
+
+    def __init__(self, max_users: int = 32):
+        self.max_users = max_users
+        self._items: "OrderedDict[int, Tuple[tuple, SearchIndex]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, user_id: int, signature: tuple, loader) -> SearchIndex:
+        with self._lock:
+            cached = self._items.get(user_id)
+            if cached and cached[0] == signature:
+                self._items.move_to_end(user_id)
+                return cached[1]
+
+        index = SearchIndex(loader())
+
+        with self._lock:
+            self._items[user_id] = (signature, index)
+            self._items.move_to_end(user_id)
+            while len(self._items) > self.max_users:
+                self._items.popitem(last=False)
+        return index
+
+    def invalidate(self, user_id: Optional[int] = None) -> None:
+        with self._lock:
+            if user_id is None:
+                self._items.clear()
+            else:
+                self._items.pop(user_id, None)
+
+
+# ----------------------------------------------------------------------
+# Compatibility entry point (document dictionaries -> results)
+# ----------------------------------------------------------------------
+
+def records_from_documents(documents: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    records = []
+    for doc_number, doc in enumerate(documents):
+        chunks = doc.get("chunks") or []
+        if not chunks and doc.get("extracted_text"):
+            chunks = [doc["extracted_text"]]
+        for index, chunk in enumerate(chunks):
+            text = chunk.get("text", "") if isinstance(chunk, dict) else str(chunk or "")
+            if not text.strip():
+                continue
+            records.append({
+                "document_id": doc.get("id", doc_number),
+                "stored_name": doc.get("stored_name") or f"doc-{doc_number}",
+                "name": doc.get("name", ""),
+                "extension": doc.get("extension", ""),
+                "size": doc.get("size", 0),
+                "upload_time": doc.get("upload_time"),
+                "word_count": (doc.get("metadata") or {}).get("word_count"),
+                "ocr_extracted": (doc.get("metadata") or {}).get("ocr_extracted", False),
+                "privacy_protected": doc.get("privacy_protected", True),
+                "chunk_index": index,
+                "chunk_text": text,
+            })
+    return records
 
 
 def search_documents(
-    query: str,
-    documents: List[Dict[str, Any]],
-    top_k: int = 10
+    query: str, documents: List[Dict[str, Any]], top_k: int = 10
 ) -> List[Dict[str, Any]]:
-    """
-    Main search entry point for RecallQ.
-    Retrieves, ranks, and explains matching documents.
-    """
+    """Search a list of document dictionaries (used by tests and scripts)."""
+
     if not query or not query.strip():
         return []
-
-    query_info = preprocess_query(query)
-    raw_results = semantic_search_corpus(documents, query_info)
-
-    final_results = []
-    for item in raw_results[:top_k]:
-        doc = item["doc"]
-        score = item["score"]
-        search_type = item["search_type"]
-        matched_terms = item["matched_terms"]
-        raw_snippet = item["best_snippet"]
-
-        score_pct = calibrate_relevance_score(score, len(matched_terms))
-        explanation = generate_explanation(
-            doc, query_info, score_pct, search_type, matched_terms
-        )
-        snippet = highlight_snippet(raw_snippet, matched_terms)
-
-        final_results.append({
-            "document_name": doc.get("name", "Unknown File"),
-            "stored_name": doc.get("stored_name", ""),
-            "file_type": doc.get("extension", ""),
-            "size": doc.get("size", 0),
-            "relevance_score": score_pct,
-            "matching_content": snippet,
-            "reason": explanation,
-            "search_type": search_type,
-            "matched_terms": matched_terms
-        })
-
-    return final_results
-
+    index = SearchIndex(records_from_documents(documents))
+    return index.search(query, per_page=top_k)["results"]

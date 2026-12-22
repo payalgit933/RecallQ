@@ -1,169 +1,90 @@
 {% extends "base.html" %}
 
-{% block title %}RecallQ | Preview: {{ document.name }}{% endblock %}
+{% block title %}RecallQ | {{ document.name }}{% endblock %}
 
 {% block page_css %}
-<style>
-.preview-container {
-    max-width: 900px;
-    margin: 40px auto;
-    padding: 30px;
-    background: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-radius: 16px;
-    box-shadow: 0 4px 25px rgba(0, 0, 0, 0.05);
-    color: #0F172A;
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-}
-.preview-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    border-bottom: 1px solid #E2E8F0;
-    padding-bottom: 20px;
-    margin-bottom: 25px;
-}
-.preview-title h1 {
-    font-size: 1.5rem;
-    font-weight: 700;
-    color: #0F172A;
-    margin: 0 0 8px 0;
-}
-.preview-badges {
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-top: 8px;
-}
-.badge {
-    display: inline-block;
-    padding: 4px 10px;
-    border-radius: 6px;
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-}
-.badge-privacy {
-    background: #ECFDF5;
-    color: #059669;
-    border: 1px solid #A7F3D0;
-}
-.badge-type {
-    background: #EEF2FF;
-    color: #4F46E5;
-    border: 1px solid #C7D2FE;
-}
-.badge-meta {
-    background: #F1F5F9;
-    color: #475569;
-    border: 1px solid #E2E8F0;
-}
-.preview-actions a {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 16px;
-    background: #EEF2FF;
-    color: #4338CA;
-    border: 1px solid #C7D2FE;
-    text-decoration: none;
-    border-radius: 8px;
-    font-size: 0.875rem;
-    font-weight: 600;
-    transition: background 0.2s;
-}
-.preview-actions a:hover {
-    background: #E0E7FF;
-    border-color: #6366F1;
-}
-.privacy-notice {
-    background: #EFF6FF;
-    border: 1px solid #BFDBFE;
-    border-radius: 10px;
-    padding: 14px 18px;
-    margin-bottom: 24px;
-    font-size: 0.85rem;
-    color: #1E40AF;
-    line-height: 1.5;
-}
-.preview-body {
-    background: #F8FAFC;
-    border: 1px solid #E2E8F0;
-    border-radius: 10px;
-    padding: 24px;
-    white-space: pre-wrap;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 0.9rem;
-    line-height: 1.7;
-    color: #334155;
-    max-height: 600px;
-    overflow-y: auto;
-}
-.chunks-section {
-    margin-top: 30px;
-}
-.chunks-section h3 {
-    font-size: 1.1rem;
-    color: #0F172A;
-    font-weight: 700;
-    margin-bottom: 12px;
-}
-.chunk-item {
-    background: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-radius: 8px;
-    padding: 14px;
-    margin-bottom: 10px;
-    font-size: 0.85rem;
-    line-height: 1.6;
-    color: #334155;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.03);
-}
-.chunk-id {
-    font-weight: 700;
-    color: #4F46E5;
-    margin-bottom: 6px;
-    font-size: 0.75rem;
-}
-</style>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/preview.css') }}">
 {% endblock %}
 
 {% block content %}
-<div class="preview-container">
+<div class="preview-container" data-focus-chunk="{{ focus_chunk }}">
+
     <div class="preview-header">
         <div class="preview-title">
-            <h1>📄 {{ document.name }}</h1>
+            <span class="preview-eyebrow">
+                {{ "IMAGE MEMORY (OCR)" if document.category == "image" else "DOCUMENT MEMORY" }}
+            </span>
+            <h1>{{ document.name }}</h1>
+
             <div class="preview-badges">
-                <span class="badge badge-type">{{ document.extension }}</span>
-                {% if document.privacy_protected %}
-                <span class="badge badge-privacy">🔒 Privacy Processed (Zero Raw Storage)</span>
+                <span class="badge badge-type">{{ document.extension|upper|replace(".", "") }}</span>
+                <span class="badge badge-privacy">🔒 Original file deleted after processing</span>
+                <span class="badge badge-meta">{{ document.word_count }} words</span>
+                <span class="badge badge-meta">{{ chunks|length }} chunks</span>
+                {% if document.pages %}
+                    <span class="badge badge-meta">{{ document.pages }} page{{ "s" if document.pages != 1 }}</span>
                 {% endif %}
-                <span class="badge badge-meta">{{ document.metadata.word_count or 0 }} words</span>
-                <span class="badge badge-meta">{{ document.chunks|length }} chunks</span>
+                {% if document.ocr_extracted %}
+                    <span class="badge badge-ocr">OCR · {{ document.ocr_engine or "engine unknown" }}
+                        {% if document.ocr_pages and document.category != "image" %}({{ document.ocr_pages }} page{{ "s" if document.ocr_pages != 1 }}){% endif %}
+                    </span>
+                {% endif %}
             </div>
+
+            <p class="preview-meta">
+                Processed <time datetime="{{ document.upload_time }}" data-local-time>{{ document.upload_time[:16]|replace("T", " ") }} UTC</time>
+                · Original size {{ (document.size / 1024)|round(1) }} KB
+            </p>
         </div>
+
         <div class="preview-actions">
-            <a href="{{ url_for('workspace') }}">← Back to Workspace</a>
+            <a href="{{ url_for('workspace') }}">← Back to workspace</a>
+            {% if original_available %}
+                <a href="{{ url_for('legacy_original', stored_name=document.stored_name) }}" target="_blank" rel="noopener">
+                    View stored original
+                </a>
+            {% endif %}
         </div>
     </div>
+
+    {% if query %}
+        <div class="preview-query" role="status">
+            Showing matches for <strong>“{{ query }}”</strong>:
+            {{ match_count }} of {{ chunks|length }} chunk{{ "s" if chunks|length != 1 }} contain your search terms.
+            {% if match_count %}
+                <span class="preview-nav">
+                    <button type="button" id="prevMatch" aria-label="Previous match">↑ Prev</button>
+                    <button type="button" id="nextMatch" aria-label="Next match">Next ↓</button>
+                </span>
+            {% endif %}
+        </div>
+    {% endif %}
 
     <div class="privacy-notice">
-        🛡️ <strong>RecallQ Privacy Notice:</strong> The original uploaded file was safely purged after indexing. RecallQ retains only the extracted readable text, semantic chunks, and SHA-256 integrity hash for fast, secure retrieval.
+        🛡️ RecallQ stores this memory as extracted text, searchable chunks and a SHA-256 fingerprint.
+        The uploaded file itself was deleted once the text was safely saved.
     </div>
 
-    <div class="preview-body">{{ document.extracted_text }}</div>
-
-    {% if document.chunks and document.chunks|length > 1 %}
+    <h2 class="preview-section-title">Searchable chunks</h2>
     <div class="chunks-section">
-        <h3>Semantic Retrieval Chunks ({{ document.chunks|length }})</h3>
-        {% for chunk in document.chunks %}
-        <div class="chunk-item">
-            <div class="chunk-id">CHUNK #{{ chunk.chunk_id + 1 }} · {{ chunk.word_count }} WORDS</div>
-            <div>{{ chunk.text }}</div>
-        </div>
+        {% for chunk in chunks %}
+            <article class="chunk-item{% if chunk.has_match %} has-match{% endif %}{% if chunk.chunk_id == focus_chunk %} focused{% endif %}"
+                     id="chunk-{{ chunk.chunk_id }}">
+                <div class="chunk-id">CHUNK #{{ chunk.chunk_id + 1 }} · {{ chunk.word_count }} WORDS</div>
+                <div class="chunk-text">{{ chunk.html }}</div>
+            </article>
+        {% else %}
+            <p class="preview-empty">This memory has no searchable chunks.</p>
         {% endfor %}
     </div>
-    {% endif %}
+
+    <details class="full-text">
+        <summary>Full extracted text ({{ document.char_count }} characters)</summary>
+        <div class="preview-body">{{ full_text_html }}</div>
+    </details>
 </div>
+{% endblock %}
+
+{% block page_js %}
+<script src="{{ url_for('static', filename='js/preview.js') }}"></script>
 {% endblock %}

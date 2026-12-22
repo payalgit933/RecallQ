@@ -1,549 +1,581 @@
-from pathlib import Path
-from uuid import uuid4
-import datetime
+"""
+RecallQ — AI-Powered Digital Memory & Intelligent File Retrieval System.
+
+Flask application factory and routes.
+"""
+
 import logging
+from datetime import date, timedelta
+from pathlib import Path
 
 from flask import (
     Flask,
-    jsonify,  
+    abort,
+    current_app,
+    g,
+    get_flashed_messages,
+    jsonify,
+    redirect,
     render_template,
     request,
     send_from_directory,
-    abort,
+    url_for,
 )
-from werkzeug.utils import secure_filename
+from markupsafe import Markup, escape
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
+from config import Config, resolve_secret_key
 from database.storage import DocumentStorage
-from services.extractor import extract_document_text
-from services.chunker import chunk_text
-from services.privacy import compute_file_hash, purge_original_upload
-from services.search_engine import search_documents
+from routes.auth_routes import auth_bp
+from services.auth import (
+    LoginThrottle,
+    csrf_is_valid,
+    csrf_token,
+    current_user_id,
+    login_required,
+    wants_json,
+)
+from services.ocr import available_engines
+from services.processing import process_upload
+from services.search_engine import SearchIndexCache, find_highlights, parse_query
+from services.validation import ALLOWED_EXTENSIONS
 
-# Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("RecallQ")
 
-app = Flask(__name__)
-
-# Application paths
-UPLOAD_FOLDER = Path(app.root_path) / "uploads"
-UPLOAD_FOLDER.mkdir(exist_ok=True)
-
-# Initialize document storage database
-storage = DocumentStorage(UPLOAD_FOLDER)
-METADATA_FILE = storage.metadata_file
-
-# Max upload limit: 25 MB
-app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
-
-# Supported document and media extensions
-DOCUMENT_EXTENSIONS = {
-    ".pdf",
-    ".txt",
-    ".docx",
-}
-
-MEDIA_EXTENSIONS = {
-    ".png",
-    ".jpg",
-    ".jpeg",
-}
-
-ALLOWED_EXTENSIONS = DOCUMENT_EXTENSIONS | MEDIA_EXTENSIONS
-
-PREVIEW_EXTENSIONS = ALLOWED_EXTENSIONS
+SEARCH_SORTS = {"relevance", "newest", "oldest", "name"}
+SEARCH_TYPES = {"", "pdf", "docx", "txt", "image", "document"}
 
 
-# -------------------------------
-# Metadata helpers (backward compatibility)
-# -------------------------------
+def create_app(overrides=None) -> Flask:
+    app = Flask(__name__)
+    app.config.from_object(Config)
+    if overrides:
+        app.config.update(overrides)
 
-def load_metadata():
-    return storage.load_all()
+    app.config["SECRET_KEY"] = resolve_secret_key(
+        app.config.get("SECRET_KEY", ""), app.config["DEBUG"], app.config["TESTING"]
+    )
+    app.config["MAX_CONTENT_LENGTH"] = Config.max_content_length()
+    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=Config.SESSION_DAYS)
 
+    upload_folder = Path(app.config["UPLOAD_FOLDER"])
+    upload_folder.mkdir(parents=True, exist_ok=True)
+    app.config["UPLOAD_FOLDER"] = upload_folder
 
-def save_metadata(metadata):
-    return storage.save_all(metadata)
+    app.config.setdefault("STORAGE", DocumentStorage())
+    app.config.setdefault("SEARCH_CACHE", SearchIndexCache())
+    app.config.setdefault(
+        "LOGIN_THROTTLE",
+        LoginThrottle(
+            max_attempts=Config.LOGIN_MAX_ATTEMPTS,
+            window_seconds=Config.LOGIN_LOCKOUT_MINUTES * 60,
+        ),
+    )
 
-
-# -------------------------------
-# Landing page
-# -------------------------------
-
-@app.route("/")
-def home():
-    return render_template("landing.html")
-
-
-# -------------------------------
-# Workspace
-# -------------------------------
-
-@app.route("/workspace")
-def workspace():
-    return render_template("workspace.html")
-
-
-# -------------------------------
-# Upload and Process Files
-# -------------------------------
-
-@app.route("/upload", methods=["POST"])
-def upload_files():
-    files = request.files.getlist("files")
-
-    if not files or all(not file.filename for file in files):
-        return jsonify({
-            "error": "Please select at least one file to upload."
-        }), 400
-
-    saved_files = []
-    errors = []
-
-    for file in files:
-        if not file or not file.filename:
-            continue
-
-        original_name = secure_filename(file.filename)
-        extension = Path(original_name).suffix.lower()
-
-        if not original_name:
-            errors.append("A file has an invalid or empty filename.")
-            continue
-
-        if extension not in ALLOWED_EXTENSIONS:
-            errors.append(
-                f"{original_name}: File type '{extension}' is not supported. "
-                "Please upload PDF, DOCX, TXT, PNG, JPG, or JPEG."
-            )
-            continue
-
-        unique_name = f"{uuid4().hex}{extension}"
-        destination = UPLOAD_FOLDER / unique_name
+    if app.config.get("AUTO_MIGRATE"):
+        from database.migrate import init_db
 
         try:
-            # 1. Save temporary upload
-            file.save(destination)
-            file_size = destination.stat().st_size
-
-            if file_size == 0:
-                destination.unlink(missing_ok=True)
-                errors.append(f"{original_name}: File is empty (0 bytes).")
-                continue
-
-            # 2. Compute SHA-256 hash
-            doc_hash = compute_file_hash(destination)
-
-            # 3. Check duplicate documents
-            existing_doc = storage.find_by_hash(doc_hash)
-
-            if existing_doc:
-                destination.unlink(missing_ok=True)
-
-                saved_files.append({
-                    "name": original_name,
-                    "stored_name": existing_doc.get("stored_name"),
-                    "size": file_size,
-                    "word_count": existing_doc.get("metadata", {}).get(
-                        "word_count", 0
-                    ),
-                    "chunks": len(existing_doc.get("chunks", [])),
-                    "privacy_protected": existing_doc.get(
-                        "privacy_protected", True
-                    ),
-                    "redundancy_prevented": True,
-                    "note": (
-                        f"Redundancy prevented: '{original_name}' "
-                        "is already indexed in RecallQ memory."
-                    )
-                })
-                continue
-
-            # 4. Process PDF, TXT and DOCX documents
-            if extension in DOCUMENT_EXTENSIONS:
-
-                extraction = extract_document_text(
-                    destination,
-                    extension
-                )
-
-                if not extraction.get("success"):
-                    destination.unlink(missing_ok=True)
-                    errors.append(
-                        f"{original_name}: "
-                        f"{extraction.get('error', 'Text extraction failed.')}"
-                    )
-                    continue
-
-                full_text = extraction["text"]
-                chunks = chunk_text(full_text)
-                word_count = extraction.get(
-                    "word_count",
-                    len(full_text.split())
-                )
-
-                doc_record = {
-                    "name": original_name,
-                    "stored_name": unique_name,
-                    "extension": extension,
-                    "size": file_size,
-                    "document_hash": doc_hash,
-                    "upload_time": datetime.datetime.now(
-                        datetime.timezone.utc
-                    ).isoformat(),
-                    "extracted_text": full_text,
-                    "chunks": chunks,
-                    "metadata": {
-                        "word_count": word_count,
-                        "char_count": extraction.get(
-                            "char_count",
-                            len(full_text)
-                        ),
-                        "pages": extraction.get("pages", 1),
-                        "chunk_count": len(chunks)
-                    },
-                    "privacy_protected": True
-                }
-
-                # Save document to PostgreSQL
-                if not storage.save_document(unique_name, doc_record):
-                    destination.unlink(missing_ok=True)
-                    errors.append(
-                        f"{original_name}: Could not save document to database."
-                    )
-                    continue
-
-                # 5. Purge original document after successful indexing
-                purge_original_upload(destination)
-
-                saved_files.append({
-                    "name": original_name,
-                    "stored_name": unique_name,
-                    "size": file_size,
-                    "word_count": word_count,
-                    "chunks": len(chunks),
-                    "privacy_protected": True
-                })
-
-            # 6. Process images and screenshots
-            else:
-
-                extraction = extract_document_text(
-                    destination,
-                    extension
-                )
-
-                ocr_text = (
-                    extraction.get("text", "").strip()
-                    if extraction.get("success")
-                    else ""
-                )
-
-                if ocr_text:
-                    full_text = ocr_text
-                    chunks = chunk_text(full_text)
-                    word_count = len(full_text.split())
-                    ocr_extracted = True
-
-                else:
-                    stem_clean = (
-                        Path(original_name)
-                        .stem
-                        .replace("_", " ")
-                        .replace("-", " ")
-                    )
-
-                    full_text = (
-                        f"Image file: {original_name}. {stem_clean}"
-                    )
-
-                    chunks = [full_text]
-                    word_count = len(stem_clean.split())
-                    ocr_extracted = False
-
-                media_record = {
-                    "name": original_name,
-                    "stored_name": unique_name,
-                    "extension": extension,
-                    "size": file_size,
-                    "document_hash": doc_hash,
-                    "upload_time": datetime.datetime.now(
-                        datetime.timezone.utc
-                    ).isoformat(),
-                    "extracted_text": full_text,
-                    "chunks": chunks,
-                    "metadata": {
-                        "word_count": word_count,
-                        "char_count": len(full_text),
-                        "pages": 1,
-                        "chunk_count": len(chunks),
-                        "ocr_extracted": ocr_extracted,
-                        "ocr_engine": extraction.get("engine", "None")
-                    },
-                    "privacy_protected": False
-                }
-
-                if not storage.save_document(unique_name, media_record):
-                    destination.unlink(missing_ok=True)
-                    errors.append(
-                        f"{original_name}: Could not save image to database."
-                    )
-                    continue
-
-                saved_files.append({
-                    "name": original_name,
-                    "stored_name": unique_name,
-                    "size": file_size,
-                    "word_count": word_count,
-                    "chunks": len(chunks),
-                    "ocr_extracted": ocr_extracted,
-                    "privacy_protected": False
-                })
-
-        except Exception as e:
-            destination.unlink(missing_ok=True)
+            init_db()
+        except Exception:
             logger.exception(
-                "Error handling upload for %s",
-                original_name
-            )
-            errors.append(
-                f"{original_name}: Could not save or process the file."
+                "Could not apply the database schema. Check backend/.env; "
+                "pages that need the database will fail until it is reachable."
             )
 
-    status_code = (
-        207 if saved_files and errors
-        else 400 if errors and not saved_files
-        else 200
+    app.register_blueprint(auth_bp)
+    register_hooks(app)
+    register_routes(app)
+    register_error_handlers(app)
+    return app
+
+
+# ======================================================================
+# Hooks: CSRF, security headers, template helpers
+# ======================================================================
+
+def register_hooks(app: Flask) -> None:
+
+    @app.before_request
+    def protect_against_csrf():
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and not csrf_is_valid():
+            message = "Your session expired or the request was not trusted. Reload the page and try again."
+            if wants_json():
+                return jsonify({"error": message}), 400
+            return render_template("error.html", code=400, message=message), 400
+
+    @app.after_request
+    def security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; "
+            "img-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; "
+            "script-src 'self'; object-src 'none'; base-uri 'self'; "
+            "frame-ancestors 'none'; form-action 'self'",
+        )
+        if current_user_id() and response.mimetype in ("application/json", "text/html"):
+            # Private memories must not be cached by shared caches or the back button.
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.context_processor
+    def template_helpers():
+        return {
+            "csrf_token": csrf_token,
+            "current_user": g.get("user"),
+            "accepted_extensions": ",".join(sorted(ALLOWED_EXTENSIONS)),
+        }
+
+
+# ======================================================================
+# Helpers
+# ======================================================================
+
+def storage() -> DocumentStorage:
+    return current_app.config["STORAGE"]
+
+
+def user_id() -> int:
+    return g.user["id"]
+
+
+def _int_arg(name, default, minimum=1, maximum=1000):
+    try:
+        value = int(request.args.get(name, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(value, maximum))
+
+
+def _date_arg(value):
+    if value in (None, ""):
+        return None
+    try:
+        if not isinstance(value, str):
+            raise TypeError
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        abort(400, description=f"Invalid date '{value}'. Use YYYY-MM-DD.")
+
+
+def _clean_text_arg(value, limit):
+    """User text for queries: NUL bytes removed (PostgreSQL rejects them)."""
+
+    return str(value or "").replace("\x00", "").strip()[:limit]
+
+
+def _tz_offset(source=None):
+    """The browser's minutes east of UTC (e.g. 330 for India)."""
+
+    source = source if source is not None else request.args
+    try:
+        return max(-840, min(int(source.get("tz_offset") or 0), 840))
+    except (TypeError, ValueError):
+        return 0
+
+
+def get_search_index(uid: int):
+    return current_app.config["SEARCH_CACHE"].get(
+        uid,
+        storage().corpus_signature(uid),
+        lambda: storage().load_search_corpus(uid),
     )
 
-    return jsonify({
-        "message": f"Successfully processed {len(saved_files)} file(s).",
-        "files": saved_files,
-        "errors": errors,
-    }), status_code
+
+def highlight_markup(text: str, terms, phrases=()) -> Markup:
+    """Escape ``text`` and wrap matched words in <mark>."""
+
+    if not text:
+        return Markup("")
+    spans = find_highlights(text, terms, phrases) if (terms or phrases) else []
+    pieces, cursor = [], 0
+    for start, end in spans:
+        pieces.append(escape(text[cursor:start]))
+        pieces.append(Markup("<mark>") + escape(text[start:end]) + Markup("</mark>"))
+        cursor = end
+    pieces.append(escape(text[cursor:]))
+    return Markup("").join(pieces)
 
 
-# -------------------------------
-# List Indexed Files
-# -------------------------------
+# ======================================================================
+# Routes
+# ======================================================================
 
-@app.route("/files", methods=["GET"])
-def get_files():
+def register_routes(app: Flask) -> None:
 
-    documents = storage.list_documents()
+    # ---------------------------------------------------------------- pages
 
-    return jsonify({
-        "files": documents
-    })
+    @app.route("/")
+    def home():
+        return render_template("landing.html")
 
+    @app.route("/workspace")
+    @login_required
+    def workspace():
+        return render_template("workspace.html", flashes=get_flashed_messages(with_categories=True))
 
-# -------------------------------
-# Preview Files
-# -------------------------------
+    @app.route("/health")
+    def health():
+        database_ok = True
+        try:
+            from database.connection import get_connection
 
-@app.route("/preview/<stored_name>", methods=["GET"])
-def preview_file(stored_name):
+            with get_connection() as conn, conn.cursor() as cur:
+                cur.execute("SELECT 1")
+        except Exception:
+            database_ok = False
+        return jsonify({
+            "status": "ok" if database_ok else "degraded",
+            "database": database_ok,
+            "ocr_engines": available_engines(),
+        }), (200 if database_ok else 503)
 
-    doc = storage.get_document(stored_name)
+    # --------------------------------------------------------------- upload
 
-    if not doc:
-        abort(404)
+    @app.route("/upload", methods=["POST"])
+    @login_required
+    def upload_files():
+        files = [f for f in request.files.getlist("files") if f and f.filename]
 
-    file_path = UPLOAD_FOLDER / stored_name
+        if not files:
+            return jsonify({"error": "Please select at least one file to upload."}), 400
 
-    if file_path.is_file():
-        return send_from_directory(
-            UPLOAD_FOLDER,
-            stored_name,
-            as_attachment=False
+        limit = current_app.config["MAX_FILES_PER_UPLOAD"]
+        if len(files) > limit:
+            return jsonify({"error": f"Upload at most {limit} files at a time."}), 400
+
+        max_bytes = current_app.config["MAX_FILE_MB"] * 1024 * 1024
+        results = [
+            process_upload(
+                storage(), user_id(), file, current_app.config["UPLOAD_FOLDER"], max_bytes
+            )
+            for file in files
+        ]
+
+        summary = {s: sum(1 for r in results if r["status"] == s)
+                   for s in ("processed", "duplicate", "failed")}
+
+        # Backwards-compatible fields used by earlier frontends/tests.
+        compatible_files, errors = [], []
+        for result in results:
+            if result["status"] == "failed":
+                errors.append(f"{result['name']}: {result['message']}")
+                continue
+            document = result.get("document") or {}
+            compatible_files.append({
+                "name": result["name"],
+                "stored_name": result.get("stored_name"),
+                "size": document.get("size"),
+                "word_count": document.get("word_count"),
+                "chunks": document.get("chunk_count"),
+                "ocr_extracted": document.get("ocr_extracted"),
+                "privacy_protected": True,
+                "redundancy_prevented": result["status"] == "duplicate",
+                "note": result["message"] if result["status"] == "duplicate" else "",
+            })
+
+        parts = []
+        if summary["processed"]:
+            parts.append(f"{summary['processed']} processed")
+        if summary["duplicate"]:
+            parts.append(f"{summary['duplicate']} already in memory")
+        if summary["failed"]:
+            parts.append(f"{summary['failed']} failed")
+
+        ok = summary["processed"] + summary["duplicate"]
+        status_code = 200 if ok and not summary["failed"] else 207 if ok else 400
+
+        return jsonify({
+            "message": "Upload finished: " + ", ".join(parts) + ".",
+            "summary": summary,
+            "results": results,
+            "files": compatible_files,
+            "errors": errors,
+        }), status_code
+
+    # ------------------------------------------------------------ documents
+
+    @app.route("/files", methods=["GET"])
+    @login_required
+    def list_files():
+        file_type = request.args.get("type", "")
+        sort = request.args.get("sort", "newest")
+        listing = storage().list_documents(
+            user_id(),
+            query=_clean_text_arg(request.args.get("q"), 200),
+            file_type=file_type if file_type in SEARCH_TYPES else "",
+            sort=sort,
+            page=_int_arg("page", 1),
+            per_page=_int_arg("per_page", 20, maximum=100),
         )
+        listing["files"] = listing["items"]  # compatibility key
+        return jsonify(listing)
 
-    if doc.get("privacy_protected") or doc.get("extracted_text"):
+    @app.route("/document/<stored_name>", methods=["GET"])
+    @login_required
+    def document_details(stored_name):
+        document = storage().get_document(user_id(), stored_name)
+        if not document:
+            return jsonify({"error": "Document not found."}), 404
+        return jsonify(document)
+
+    @app.route("/preview/<stored_name>", methods=["GET"])
+    @login_required
+    def preview_document(stored_name):
+        document = storage().get_document(user_id(), stored_name)
+        if not document:
+            abort(404)
+
+        query = request.args.get("q", "")[:300]
+        info = parse_query(query) if query else {"terms": [], "phrases": []}
+        focus_chunk = _int_arg("chunk", -1, minimum=-1, maximum=10**6)
+
+        chunks = [
+            {
+                **chunk,
+                "html": highlight_markup(chunk["text"], info["terms"], info["phrases"]),
+                "has_match": bool(
+                    (info["terms"] or info["phrases"])
+                    and find_highlights(chunk["text"], info["terms"], info["phrases"])
+                ),
+            }
+            for chunk in document["chunks"]
+        ]
+        original_available = (current_app.config["UPLOAD_FOLDER"] / stored_name).is_file()
+
         return render_template(
             "document_preview.html",
-            document=doc
+            document=document,
+            chunks=chunks,
+            full_text_html=highlight_markup(
+                document["extracted_text"], info["terms"], info["phrases"]
+            ),
+            query=query,
+            focus_chunk=focus_chunk,
+            match_count=sum(1 for c in chunks if c["has_match"]),
+            original_available=original_available,
         )
 
-    abort(404)
+    @app.route("/preview/<stored_name>/original", methods=["GET"])
+    @login_required
+    def legacy_original(stored_name):
+        """Originals kept by RecallQ versions before images were purged."""
 
+        document = storage().get_document(user_id(), stored_name, with_chunks=False)
+        if not document:
+            abort(404)
+        folder = current_app.config["UPLOAD_FOLDER"]
+        if not (folder / stored_name).is_file():
+            abort(404)
+        return send_from_directory(folder, stored_name, as_attachment=False)
 
-# -------------------------------
-# Inspect Document Details
-# -------------------------------
+    def _remove_legacy_files(names):
+        folder = current_app.config["UPLOAD_FOLDER"]
+        for name in names:
+            path = folder / Path(name).name
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove legacy file %s", path)
 
-@app.route("/document/<stored_name>", methods=["GET"])
-def get_document_details(stored_name):
-
-    doc = storage.get_document(stored_name)
-
-    if not doc:
-        return jsonify({
-            "error": "Document not found."
-        }), 404
-
-    return jsonify({
-        "name": doc.get("name"),
-        "stored_name": stored_name,
-        "extension": doc.get("extension"),
-        "size": doc.get("size"),
-        "upload_time": doc.get("upload_time"),
-        "document_hash": doc.get("document_hash"),
-        "metadata": doc.get("metadata"),
-        "privacy_protected": doc.get("privacy_protected"),
-        "extracted_text": doc.get("extracted_text"),
-        "chunks": doc.get("chunks", [])
-    })
-
-
-# -------------------------------
-# Natural Language Search API
-# -------------------------------
-
-@app.route("/search", methods=["GET", "POST"])
-def search_api():
-
-    query = ""
-
-    if request.method == "POST":
-
-        if request.is_json:
-            data = request.get_json(silent=True) or {}
-            query = data.get("query", "")
-        else:
-            query = request.form.get("query", "")
-
-    else:
-        query = (
-            request.args.get("q", "")
-            or request.args.get("query", "")
-        )
-
-    query = query.strip()
-
-    if not query:
-        return jsonify({
-            "query": "",
-            "total_results": 0,
-            "results": []
-        })
-
-    # Save only explicitly submitted searches.
-    # Live-search requests will not be stored.
-    save_history = (
-        request.args.get("save_history", "false").lower() == "true"
-        or request.form.get("save_history", "false").lower() == "true"
-    )
-
-    if request.is_json:
-        data = request.get_json(silent=True) or {}
-        save_history = (
-            save_history
-            or str(data.get("save_history", "false")).lower() == "true"
-        )
-
-    if save_history:
-        storage.save_search(query)
-
-    all_docs = list(storage.load_all().values())
-
-    ranked_results = search_documents(
-        query,
-        all_docs
-    )
-
-    return jsonify({
-        "query": query,
-        "total_results": len(ranked_results),
-        "results": ranked_results
-    })
-
-
-# -------------------------------
-# Search History API
-# -------------------------------
-
-@app.route("/search-history", methods=["GET"])
-def get_search_history():
-
-    try:
-        history = storage.get_search_history(limit=10)
-
-        return jsonify({
-            "history": history
-        })
-
-    except Exception:
-        logger.exception("Could not retrieve search history")
-
-        return jsonify({
-            "error": "Could not load search history."
-        }), 500
-
-
-@app.route("/search-history", methods=["DELETE"])
-def clear_search_history():
-
-    success = storage.clear_search_history()
-
-    if success:
-        return jsonify({
-            "message": "Search history cleared successfully."
-        })
-
-    return jsonify({
-        "error": "Could not clear search history."
-    }), 500
-
-
-# -------------------------------
-# Delete Files
-# -------------------------------
-
-@app.route("/delete/<stored_name>", methods=["DELETE"])
-def delete_file(stored_name):
-
-    doc = storage.get_document(stored_name)
-
-    if not doc:
-        return jsonify({
-            "error": "File not found."
-        }), 404
-
-    file_path = UPLOAD_FOLDER / stored_name
-
-    try:
-
-        if file_path.exists():
-            file_path.unlink()
-
-        deleted = storage.delete_document(stored_name)
-
+    @app.route("/delete/<stored_name>", methods=["DELETE"])
+    @login_required
+    def delete_document(stored_name):
+        deleted = storage().delete_documents(user_id(), [stored_name])
         if not deleted:
-            return jsonify({
-                "error": "Could not delete the document from database."
-            }), 500
-
+            return jsonify({"error": "Document not found."}), 404
+        _remove_legacy_files([stored_name])
         return jsonify({
-            "message": (
-                f"Successfully deleted "
-                f"'{doc.get('name', stored_name)}'."
-            )
+            "message": f"Deleted '{deleted[0]['name']}' from your memory.",
+            "deleted": deleted,
         })
 
-    except OSError:
-        logger.exception(
-            "Error deleting file %s",
-            stored_name
+    @app.route("/documents/delete", methods=["POST"])
+    @login_required
+    def bulk_delete_documents():
+        payload = request.get_json(silent=True) or {}
+
+        if payload.get("all") is True:
+            deleted = storage().delete_all_documents(user_id())
+        else:
+            names = payload.get("stored_names")
+            if not isinstance(names, list) or not names:
+                return jsonify({"error": "Select at least one document to delete."}), 400
+            if len(names) > 500:
+                return jsonify({"error": "Delete at most 500 documents at a time."}), 400
+            deleted = storage().delete_documents(
+                user_id(), [str(n) for n in names if isinstance(n, str)]
+            )
+
+        _remove_legacy_files([d["stored_name"] for d in deleted])
+        return jsonify({
+            "message": f"Deleted {len(deleted)} document(s) from your memory.",
+            "deleted": deleted,
+            "count": len(deleted),
+        })
+
+    # --------------------------------------------------------------- search
+
+    @app.route("/search", methods=["GET", "POST"])
+    @login_required
+    def search():
+        if request.method == "POST":
+            params = request.get_json(silent=True) or request.form.to_dict()
+            if not isinstance(params, dict):
+                return jsonify({"error": "Send the search as a JSON object."}), 400
+            save_history = str(params.get("save_history", "true")).lower() == "true"
+        else:
+            params = request.args.to_dict()
+            # GET requests never change data (live search while typing).
+            save_history = False
+
+        query = _clean_text_arg(params.get("query") or params.get("q"), 300)
+        file_type = str(params.get("type") or "")
+        sort = str(params.get("sort") or "relevance")
+
+        if file_type not in SEARCH_TYPES:
+            return jsonify({"error": f"Unknown file type filter '{file_type}'."}), 400
+        if sort not in SEARCH_SORTS:
+            return jsonify({"error": f"Unknown sort order '{sort}'."}), 400
+
+        date_from = _date_arg(params.get("from"))
+        date_to = _date_arg(params.get("to"))
+        if date_from and date_to and date_from > date_to:
+            return jsonify({"error": "'From' date must be before 'To' date."}), 400
+
+        try:
+            page = max(1, int(params.get("page") or 1))
+            per_page = max(1, min(int(params.get("per_page") or 10), 50))
+        except (TypeError, ValueError):
+            return jsonify({"error": "page and per_page must be numbers."}), 400
+
+        if not query:
+            return jsonify({
+                "query": "", "total_results": 0, "results": [],
+                "page": 1, "pages": 1, "per_page": per_page, "suggestion": None,
+            })
+
+        index = get_search_index(user_id())
+        response = index.search(
+            query,
+            file_type=file_type,
+            date_from=date_from,
+            date_to=date_to,
+            sort=sort,
+            page=page,
+            per_page=per_page,
+            tz_offset_minutes=_tz_offset(params),
         )
 
-        return jsonify({
-            "error": "Could not delete the file."
-        }), 500
+        if save_history:
+            response["history_id"] = storage().save_search(
+                user_id(), query, response["total_results"]
+            )
+
+        return jsonify(response)
+
+    @app.route("/search-history", methods=["GET"])
+    @login_required
+    def search_history():
+        history = storage().get_search_history(
+            user_id(),
+            limit=_int_arg("limit", 20, maximum=100),
+            offset=_int_arg("offset", 0, minimum=0, maximum=10**6),
+        )
+        history["history"] = history["items"]  # compatibility key
+        return jsonify(history)
+
+    @app.route("/search-history", methods=["DELETE"])
+    @login_required
+    def clear_search_history():
+        removed = storage().clear_search_history(user_id())
+        return jsonify({"message": "Search history cleared.", "removed": removed})
+
+    @app.route("/search-history/<int:search_id>", methods=["DELETE"])
+    @login_required
+    def delete_search_history_entry(search_id):
+        if not storage().delete_search(user_id(), search_id):
+            return jsonify({"error": "History entry not found."}), 404
+        return jsonify({"message": "Search removed from history."})
+
+    # ------------------------------------------------- dashboard & timeline
+
+    @app.route("/api/stats", methods=["GET"])
+    @login_required
+    def dashboard_stats():
+        # Minutes east of UTC, so "today" in the chart is the user's today.
+        return jsonify(storage().get_stats(user_id(), tz_offset_minutes=_tz_offset()))
+
+    @app.route("/api/timeline", methods=["GET"])
+    @login_required
+    def timeline():
+        kind = request.args.get("kind", "all")
+        if kind not in ("all", "documents", "searches"):
+            return jsonify({"error": "kind must be all, documents or searches."}), 400
+        date_from = _date_arg(request.args.get("from"))
+        date_to = _date_arg(request.args.get("to"))
+        return jsonify(storage().get_timeline(
+            user_id(),
+            kind=kind,
+            date_from=date_from.isoformat() if date_from else None,
+            date_to=date_to.isoformat() if date_to else None,
+            limit=_int_arg("limit", 40, maximum=100),
+            offset=_int_arg("offset", 0, minimum=0, maximum=10**6),
+            tz_offset_minutes=_tz_offset(),
+        ))
 
 
-# -------------------------------
-# Application Entry Point
-# -------------------------------
+# ======================================================================
+# Errors
+# ======================================================================
+
+def register_error_handlers(app: Flask) -> None:
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def too_large(_error):
+        message = (
+            f"The upload is larger than {Config.MAX_REQUEST_MB} MB in total. "
+            "Upload fewer or smaller files at a time."
+        )
+        if wants_json() or request.path == "/upload":
+            return jsonify({"error": message}), 413
+        return render_template("error.html", code=413, message=message), 413
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        message = error.description or error.name
+        if wants_json():
+            return jsonify({"error": message}), error.code
+        return render_template("error.html", code=error.code, message=message), error.code
+
+    @app.errorhandler(Exception)
+    def unexpected_error(error):
+        logger.exception("Unhandled error on %s %s", request.method, request.path)
+        message = "Something went wrong on our side. Please try again."
+        if wants_json():
+            return jsonify({"error": message}), 500
+        return render_template("error.html", code=500, message=message), 500
+
+
+def __getattr__(name):
+    """``from app import app`` still works: the app is created on first use."""
+
+    if name == "app":
+        globals()["app"] = create_app()
+        return globals()["app"]
+    raise AttributeError(name)
+
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app = create_app()
+    app.run(
+        host="127.0.0.1",
+        port=int(__import__("os").getenv("PORT", "5000")),
+        debug=Config.DEBUG,
+    )
