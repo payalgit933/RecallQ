@@ -88,7 +88,7 @@ class OcrTests(unittest.TestCase):
         result = extract_document_text(sample("Campus_Placement_Notice.png"), ".png")
         self.assertTrue(result["success"])
         self.assertTrue(result["ocr_extracted"])
-        self.assertIn(result["engine"], ["Windows Native OCR", "Tesseract OCR"])
+        self.assertIn(result["engine"], ["Windows Native OCR", "RapidOCR", "Tesseract OCR"])
         text = result["text"].lower()
         # Preprocessing (upscaling) makes these words readable.
         for word in ("placement", "infosys", "specialist", "coding challenge"):
