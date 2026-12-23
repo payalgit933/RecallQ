@@ -1,0 +1,229 @@
+/* RecallQ — document memory preview */
+
+body {
+    background: #F8FAFC;
+}
+
+.preview-container {
+    max-width: 920px;
+    margin: 40px auto;
+    padding: 30px;
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 16px;
+    box-shadow: 0 4px 25px rgba(0, 0, 0, .05);
+    color: #0F172A;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.preview-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    border-bottom: 1px solid #E2E8F0;
+    padding-bottom: 20px;
+    margin-bottom: 22px;
+}
+
+.preview-eyebrow {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    color: #6366F1;
+}
+
+.preview-title {
+    min-width: 0;
+}
+
+.preview-title h1 {
+    font-size: 1.5rem;
+    font-weight: 700;
+    margin: 6px 0 8px;
+    overflow-wrap: anywhere;
+}
+
+.preview-meta {
+    margin-top: 10px;
+    color: #64748B;
+    font-size: 13px;
+}
+
+.preview-badges {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: .75rem;
+    font-weight: 600;
+}
+
+.badge-privacy { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+.badge-type { background: #EEF2FF; color: #4338CA; border: 1px solid #C7D2FE; }
+.badge-meta { background: #F1F5F9; color: #475569; border: 1px solid #E2E8F0; }
+.badge-ocr { background: #FFF7ED; color: #9A3412; border: 1px solid #FED7AA; }
+
+.preview-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.preview-actions a {
+    display: inline-flex;
+    justify-content: center;
+    padding: 8px 16px;
+    background: #EEF2FF;
+    color: #4338CA;
+    border: 1px solid #C7D2FE;
+    text-decoration: none;
+    border-radius: 8px;
+    font-size: .875rem;
+    font-weight: 600;
+}
+
+.preview-actions a:hover {
+    background: #E0E7FF;
+}
+
+.preview-query {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: #FEFCE8;
+    border: 1px solid #FDE68A;
+    font-size: 14px;
+    color: #713F12;
+}
+
+.preview-nav {
+    margin-left: auto;
+    display: inline-flex;
+    gap: 6px;
+}
+
+.preview-nav button {
+    padding: 5px 10px;
+    border: 1px solid #FDE68A;
+    border-radius: 7px;
+    background: #fff;
+    color: #713F12;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.privacy-notice {
+    background: #EFF6FF;
+    border: 1px solid #BFDBFE;
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 24px;
+    font-size: .85rem;
+    color: #1E40AF;
+    line-height: 1.5;
+}
+
+.preview-section-title {
+    font-size: 1.05rem;
+    margin: 0 0 12px;
+}
+
+.chunk-item {
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 10px;
+    font-size: .92rem;
+    line-height: 1.65;
+    color: #334155;
+    scroll-margin-top: 20px;
+}
+
+.chunk-item.has-match {
+    border-left: 4px solid #FACC15;
+}
+
+.chunk-item.focused {
+    border-color: #6366F1;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, .25);
+}
+
+.chunk-id {
+    font-weight: 700;
+    color: #4F46E5;
+    margin-bottom: 6px;
+    font-size: .72rem;
+    letter-spacing: .04em;
+}
+
+.chunk-text,
+.preview-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+mark {
+    background: #FEF08A;
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 2px;
+}
+
+.full-text {
+    margin-top: 24px;
+}
+
+.full-text summary {
+    cursor: pointer;
+    font-weight: 700;
+    color: #4338CA;
+}
+
+.preview-body {
+    margin-top: 12px;
+    background: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    padding: 20px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .88rem;
+    line-height: 1.7;
+    color: #334155;
+    max-height: 600px;
+    overflow-y: auto;
+}
+
+.preview-empty {
+    color: #64748B;
+}
+
+@media (max-width: 700px) {
+    .preview-container {
+        margin: 0;
+        border-radius: 0;
+        padding: 20px 16px;
+    }
+
+    .preview-header {
+        flex-direction: column;
+    }
+
+    .preview-actions {
+        flex-direction: row;
+        flex-wrap: wrap;
+    }
+}

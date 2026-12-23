@@ -36,7 +36,7 @@ def purge_original_upload(file_path: Path) -> bool:
     try:
         if file_path.exists() and file_path.is_file():
             file_path.unlink()
-            logger.info(f"Privacy policy applied: original upload removed -> {file_path.name}")
+            logger.debug("Original upload removed after processing: %s", file_path.name)
             return True
         return True
     except Exception as e:

@@ -1,80 +1,35 @@
-# =========================
-
-# Python
-
-# =========================
-
-**pycache**/
+# ---------------- Python ----------------
+__pycache__/
 *.py[cod]
 *.pyo
 
-# Virtual environments
-
+# ---------------- Virtual environments ----------------
 venv/
 .venv/
 env/
 ENV/
 
-# =========================
-
-# Environment / Secrets
-
-# =========================
-
+# ---------------- Environment / secrets ----------------
 .env
 .env.*
 !.env.example
 
-# =========================
+# ---------------- Uploaded user files ----------------
+# RecallQ deletes originals after processing; never commit uploads.
+uploads/
+backend/uploads/
 
-# Uploaded Files
-
-# =========================
-
-backend/uploads/*
-!backend/uploads/.gitkeep
-
-# =========================
-
-# Database / Local Data
-
-# =========================
-
+# ---------------- Database / local data ----------------
 *.db
 *.sqlite
 *.sqlite3
 
-# =========================
-
-# Node / React
-
-# =========================
-
-node_modules/
-frontend/dist/
-frontend/build/
-
-# =========================
-
-# Logs
-
-# =========================
-
+# ---------------- Logs ----------------
 *.log
 
-# =========================
-
-# OS Files
-
-# =========================
-
+# ---------------- OS / editor files ----------------
 .DS_Store
 Thumbs.db
-
-# =========================
-
-# VS Code
-
-# =========================
-
+desktop.ini
 .vscode/
+.idea/

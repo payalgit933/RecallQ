@@ -6,8 +6,11 @@
 
     <meta name="theme-color" content="#F8FAFC">
     <meta name="description" content="RecallQ helps you rediscover your digital information.">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
 
     <title>{% block title %}RecallQ | Your Digital Memory{% endblock %}</title>
+
+    <link rel="icon" href="{{ url_for('static', filename='img/favicon.svg') }}" type="image/svg+xml">
 
     <!-- Shared design system -->
     <link rel="stylesheet"
@@ -17,7 +20,7 @@
     {% block page_css %}{% endblock %}
 </head>
 
-<body>
+<body class="{% block body_class %}{% endblock %}">
 
     {% block content %}{% endblock %}
 
@@ -26,4 +29,3 @@
 
 </body>
 </html>
-

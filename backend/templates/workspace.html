@@ -1,12 +1,15 @@
 {% extends "base.html" %}
 
-{% block title %}RecallQ | Search Inside Your Documents & Images{% endblock %}
+{% block title %}RecallQ | Your Digital Memory{% endblock %}
 
 {% block page_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/workspace-features.css') }}">
 {% endblock %}
 
 {% block content %}
+
+<a class="skip-link" href="#memorySearch">Skip to search</a>
 
 <div class="workspace-layout">
 
@@ -18,34 +21,37 @@
             <span>Recall<span class="brand-q">Q</span></span>
         </a>
 
-        <nav class="workspace-nav">
-
-            <a href="#" class="nav-link active" id="navOverview">
-                Search
-            </a>
-
-            <a href="#memories" class="nav-link" id="navMemories">
-                My Files
-            </a>
-
-            <a href="#timeline" class="nav-link" id="navTimeline">
-                Timeline
-            </a>
-
-            <span class="nav-link nav-coming-soon">
-                AI Assistant <span class="coming-soon-label">SOON</span>
-            </span>
-
+        <nav class="workspace-nav" aria-label="Workspace sections">
+            <a href="#search" class="nav-link active" data-section="search">Search</a>
+            <a href="#dashboard" class="nav-link" data-section="dashboard">Dashboard</a>
+            <a href="#memories" class="nav-link" data-section="memories">Memories</a>
+            <a href="#history" class="nav-link" data-section="history">History</a>
+            <a href="#timeline" class="nav-link" data-section="timeline">Timeline</a>
         </nav>
 
         <div class="navbar-actions">
 
-            <button class="upload-button" id="uploadTrigger">
-                <span>＋</span> Upload Files
+            <button class="upload-button" id="uploadTrigger" type="button">
+                <span aria-hidden="true">＋</span> Add documents
             </button>
 
-            <div class="profile-avatar" title="Document & Image Search Workspace">
-                ✦
+            <div class="user-menu">
+                <button class="profile-avatar" id="userMenuButton" type="button"
+                        aria-haspopup="true" aria-expanded="false"
+                        aria-label="Account menu for {{ current_user.display_name }}">
+                    {{ current_user.display_name[:1]|upper }}
+                </button>
+                <div class="user-menu-panel" id="userMenuPanel" hidden>
+                    <div class="user-menu-identity">
+                        <strong>{{ current_user.display_name }}</strong>
+                        <small>{{ current_user.email }}</small>
+                    </div>
+                    <a href="{{ url_for('auth.account') }}">Account settings</a>
+                    <form method="post" action="{{ url_for('auth.logout') }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit">Sign out</button>
+                    </form>
+                </div>
             </div>
 
         </div>
@@ -53,357 +59,308 @@
     </header>
 
 
-    <!-- MAIN WORKSPACE -->
     <main class="workspace-main">
 
-
-        <!-- WELCOME SECTION -->
+        <!-- WELCOME -->
         <section class="workspace-header">
-
             <div class="welcome-content">
-
-                <span class="welcome-label">
-                    CONTENT-BASED FILE & IMAGE SEARCH
-                </span>
-
+                <span class="welcome-label">YOUR DIGITAL MEMORY</span>
                 <h1>
-                    Find files by what's inside,<br>
-                    <span>not by filename.</span>
+                    Welcome back, {{ current_user.display_name.split(" ")[0] }}.<br>
+                    <span>What do you want to recall?</span>
                 </h1>
-
                 <p>
-                    Upload PDFs, Word docs, notes, and screenshots, then describe what
-                    you remember in plain words to find the exact file and matching text.
+                    Add PDFs, Word files, notes and screenshots. RecallQ keeps their text,
+                    not the files, so you can find any detail by describing it.
                 </p>
-
             </div>
-
-            <div class="welcome-visual">
+            <div class="welcome-visual" aria-hidden="true">
                 <div class="visual-orbit orbit-one"></div>
                 <div class="visual-orbit orbit-two"></div>
-                <div class="visual-core">
-                    <span>R</span>
-                </div>
+                <div class="visual-core"><span>R</span></div>
                 <div class="visual-glow"></div>
             </div>
-
         </section>
 
 
-        <!-- MEMORY SEARCH -->
-        <section class="memory-search-section">
+        <!-- SEARCH -->
+        <section class="memory-search-section" id="search" aria-labelledby="searchTitle">
 
             <div class="search-heading">
-
                 <div>
-                    <span class="section-eyebrow">
-                        NATURAL LANGUAGE & OCR SEARCH
-                    </span>
-
-                    <h2>
-                        What would you like to <span>find?</span>
-                    </h2>
-
+                    <span class="section-eyebrow">SEARCH YOUR MEMORY</span>
+                    <h2 id="searchTitle">What would you like to <span>find?</span></h2>
                     <p>
-                        Type a topic, detail, or phrase you remember from inside a file or image.
+                        Type words or a phrase you remember. Use <code>"quotes"</code> for an exact
+                        phrase and <code>-word</code> to exclude documents.
                     </p>
                 </div>
-
-                <div class="search-decoration">✧</div>
-
+                <div class="search-decoration" aria-hidden="true">✧</div>
             </div>
 
+            <form class="memory-search-box" id="searchForm" role="search">
+                <span class="memory-search-icon" aria-hidden="true">⌕</span>
+                <label for="memorySearch" class="visually-hidden">Search your memories</label>
+                <input type="search" id="memorySearch" name="q" autocomplete="off" maxlength="300"
+                       placeholder='e.g. Infosys eligibility graduation 60 percent'>
+                <button type="submit" id="searchButton">Search <span aria-hidden="true">→</span></button>
+            </form>
 
-            <div class="memory-search-box">
-
-                <span class="memory-search-icon">⌕</span>
-
-                <input type="text" id="memorySearch" placeholder="Describe what's inside the file (e.g. &quot;60% eligibility&quot; or &quot;lecture notes&quot;)..." autocomplete="off">
-
-                <button id="searchButton">
-                    Search <span>→</span>
-                </button>
-
+            <div class="search-filters" id="searchFilters">
+                <label>
+                    <span>Type</span>
+                    <select id="filterType">
+                        <option value="">All types</option>
+                        <option value="pdf">PDF</option>
+                        <option value="docx">Word (DOCX)</option>
+                        <option value="txt">Text / Markdown</option>
+                        <option value="image">Images (OCR)</option>
+                    </select>
+                </label>
+                <label>
+                    <span>Added from</span>
+                    <input type="date" id="filterFrom">
+                </label>
+                <label>
+                    <span>to</span>
+                    <input type="date" id="filterTo">
+                </label>
+                <label>
+                    <span>Sort by</span>
+                    <select id="filterSort">
+                        <option value="relevance">Relevance</option>
+                        <option value="newest">Newest first</option>
+                        <option value="oldest">Oldest first</option>
+                        <option value="name">Name</option>
+                    </select>
+                </label>
+                <button type="button" class="link-button" id="clearFilters">Reset filters</button>
             </div>
 
-
-            <div class="search-suggestions">
-
-                <span>Try searching</span>
-
-                <button type="button" class="suggestion">
-                    Infosys eligibility
-                </button>
-
-                <button type="button" class="suggestion">
-                    Internship guidelines
-                </button>
-
-                <button type="button" class="suggestion">
-                    Placement notice
-                </button>
-
+            <div class="search-suggestions" id="searchSuggestions" hidden>
+                <span>Recent</span>
             </div>
 
-            <!-- LIVE SEARCH RESULTS -->
             <div class="search-results" id="searchResults" hidden>
-
                 <div class="search-results-heading">
-                    <h3>Search Results</h3>
-                    <span id="searchResultCount">0 found</span>
+                    <h3>Results</h3>
+                    <span id="searchResultCount" aria-live="polite"></span>
                 </div>
-
-                <div class="search-loading" id="searchLoading">
+                <div class="search-meta" id="searchMeta"></div>
+                <div class="search-loading" id="searchLoading" hidden>
                     <div class="loading-spinner"></div>
-                    <p>Searching inside your documents and images...</p>
+                    <p>Searching your memories…</p>
                 </div>
-
-                <div class="search-results-list" id="searchResultsList">
-                </div>
-
+                <ol class="search-results-list" id="searchResultsList" aria-label="Search results"></ol>
+                <nav class="pager" id="searchPager" aria-label="Result pages" hidden></nav>
+                <p class="keyboard-hint">Tip: press <kbd>↓</kbd>/<kbd>↑</kbd> to move between results and <kbd>Enter</kbd> to open one.</p>
             </div>
-
         </section>
 
 
-        <!-- MEMORY LIBRARY -->
-        <section class="file-overview" id="memories">
+        <!-- DASHBOARD -->
+        <section class="dashboard-section" id="dashboard" aria-labelledby="dashboardTitle">
 
             <div class="section-heading">
-
                 <div>
-                    <span class="section-eyebrow">BROWSE FILES</span>
-                    <h2>Your Indexed Files</h2>
-                    <p>Documents and images ready to search by content.</p>
+                    <span class="section-eyebrow">MEMORY DASHBOARD</span>
+                    <h2 id="dashboardTitle">Your memory at a glance</h2>
+                    <p>Every number below is counted from your saved records.</p>
                 </div>
-
-                <span class="file-count" id="fileCount">
-                    0 files
-                </span>
-
+                <button type="button" class="view-all-button" id="refreshDashboard">Refresh</button>
             </div>
 
-
-            <div class="category-grid">
-
-                <!-- ALL MEMORIES -->
-                <button class="category-card" data-filter="all">
-
-                    <span class="category-icon purple">✧</span>
-
-                    <span class="category-info">
-                        <strong>All Files</strong>
-                        <small>Everything indexed</small>
-                    </span>
-
-                    <span class="category-arrow">↗</span>
-
-                </button>
-
-
-                <!-- DOCUMENTS -->
-                <button class="category-card" data-filter="document">
-
-                    <span class="category-icon cyan">▤</span>
-
-                    <span class="category-info">
-                        <strong>Documents</strong>
-                        <small>PDF, DOCX, and TXT</small>
-                    </span>
-
-                    <span class="category-arrow">↗</span>
-
-                </button>
-
-
-                <!-- IMAGES -->
-                <button class="category-card" data-filter="image">
-
-                    <span class="category-icon orange">▧</span>
-
-                    <span class="category-info">
-                        <strong>Images (OCR)</strong>
-                        <small>Text read from screenshots &amp; photos</small>
-                    </span>
-
-                    <span class="category-arrow">↗</span>
-
-                </button>
-
-
-                <!-- RECENT -->
-                <button class="category-card" data-filter="recent">
-
-                    <span class="category-icon green">◷</span>
-
-                    <span class="category-info">
-                        <strong>Recently Added</strong>
-                        <small>Latest uploads</small>
-                    </span>
-
-                    <span class="category-arrow">↗</span>
-
-                </button>
-
+            <div class="stat-grid" id="statGrid" aria-busy="true">
+                <div class="stat-tile skeleton"></div>
+                <div class="stat-tile skeleton"></div>
+                <div class="stat-tile skeleton"></div>
+                <div class="stat-tile skeleton"></div>
+                <div class="stat-tile skeleton"></div>
             </div>
 
+            <div class="dashboard-grid">
+                <article class="panel panel-wide">
+                    <header class="panel-header">
+                        <h3>Activity, last 14 days</h3>
+                        <div class="chart-legend" aria-hidden="true">
+                            <span><i class="swatch documents"></i>Documents added</span>
+                            <span><i class="swatch searches"></i>Searches saved</span>
+                        </div>
+                    </header>
+                    <div class="activity-chart" id="activityChart"></div>
+                    <details class="table-view">
+                        <summary>Show as table</summary>
+                        <div id="activityTable"></div>
+                    </details>
+                </article>
+
+                <article class="panel">
+                    <header class="panel-header"><h3>Processing, last 30 days</h3></header>
+                    <ul class="status-list" id="processingSummary"></ul>
+                    <h4 class="panel-subtitle">Latest uploads</h4>
+                    <ul class="mini-list" id="recentProcessing"></ul>
+                </article>
+
+                <article class="panel">
+                    <header class="panel-header"><h3>Recently added</h3></header>
+                    <ul class="mini-list" id="recentDocuments"></ul>
+                </article>
+
+                <article class="panel">
+                    <header class="panel-header"><h3>Recent searches</h3></header>
+                    <ul class="mini-list" id="recentSearches"></ul>
+                </article>
+            </div>
         </section>
 
 
-        <!-- UPLOAD SECTION -->
-        <section class="upload-section" id="uploadArea">
-
+        <!-- UPLOAD -->
+        <section class="upload-section" id="uploadArea" aria-labelledby="uploadTitle">
             <div class="upload-content">
-
-                <div class="upload-icon">↑</div>
-
+                <div class="upload-icon" aria-hidden="true">↑</div>
                 <div>
-                    <h3>Upload files to make them searchable</h3>
-
+                    <h3 id="uploadTitle">Add documents to your memory</h3>
                     <p>
-                        Drop PDFs, Word docs, text notes, or images here. Text is extracted
-                        automatically (using OCR for images) so you can search inside them.
+                        Drop files here or browse. Text is extracted (with OCR for images and
+                        scanned PDFs), split into searchable chunks and saved. The original file is
+                        then deleted.
                     </p>
-
-                    <small>
-                        PDF · DOCX · TXT · PNG · JPG
-                    </small>
+                    <small>PDF · DOCX · TXT · MD · PNG · JPG · WEBP · BMP · TIFF — up to 25 MB each</small>
                 </div>
-
             </div>
-
-
-            <button class="browse-button" id="browseFiles">
-                Browse Files <span>→</span>
+            <button class="browse-button" id="browseFiles" type="button">
+                Browse files <span aria-hidden="true">→</span>
             </button>
-
-
-            <input type="file" id="fileInput" multiple accept=".pdf,.txt,.docx,.png,.jpg,.jpeg" hidden>
-
+            <input type="file" id="fileInput" multiple accept="{{ accepted_extensions }}" hidden>
         </section>
 
+        <div class="upload-progress" id="uploadProgress" hidden>
+            <div class="progress-label">
+                <span id="uploadProgressText">Uploading…</span>
+                <span id="uploadProgressPercent">0%</span>
+            </div>
+            <div class="progress-track"><div class="progress-bar" id="uploadProgressBar"></div></div>
+        </div>
+        <ul class="upload-results" id="uploadResults" aria-live="polite"></ul>
 
-        <div class="upload-status" id="uploadStatus" role="status"></div>
 
-
-        <!-- RECENT MEMORIES -->
-        <section class="recent-section">
+        <!-- DOCUMENT MEMORIES -->
+        <section class="file-overview" id="memories" aria-labelledby="memoriesTitle">
 
             <div class="section-heading">
-
                 <div>
-                    <span class="section-eyebrow">SAVED FILES</span>
-
-                    <h2 id="filesHeading">
-                        Recently Added
-                    </h2>
-
-                    <p>
-                        Uploaded files indexed for content search.
-                    </p>
+                    <span class="section-eyebrow">DOCUMENT MEMORIES</span>
+                    <h2 id="memoriesTitle">Your saved memories</h2>
+                    <p>Each memory is the searchable text of a file you added.</p>
                 </div>
+                <span class="file-count" id="fileCount">0 memories</span>
+            </div>
 
-                <button class="view-all-button" id="viewAllFiles">
-                    View all <span>→</span>
+            <div class="category-grid" role="group" aria-label="Filter memories by type">
+                <button class="category-card active" data-filter="" type="button" aria-pressed="true">
+                    <span class="category-icon purple" aria-hidden="true">✧</span>
+                    <span class="category-info"><strong>All</strong><small id="countAll">—</small></span>
                 </button>
-
+                <button class="category-card" data-filter="document" type="button" aria-pressed="false">
+                    <span class="category-icon cyan" aria-hidden="true">▤</span>
+                    <span class="category-info"><strong>Documents</strong><small id="countDocument">PDF, DOCX, TXT</small></span>
+                </button>
+                <button class="category-card" data-filter="image" type="button" aria-pressed="false">
+                    <span class="category-icon orange" aria-hidden="true">▧</span>
+                    <span class="category-info"><strong>Images (OCR)</strong><small id="countImage">Screenshots &amp; photos</small></span>
+                </button>
+                <button class="category-card" data-filter="pdf" type="button" aria-pressed="false">
+                    <span class="category-icon green" aria-hidden="true">◫</span>
+                    <span class="category-info"><strong>PDF only</strong><small id="countPdf">—</small></span>
+                </button>
             </div>
-            <div class="loading-state" id="filesLoading">
+
+            <div class="list-toolbar">
+                <label class="toolbar-search">
+                    <span class="visually-hidden">Filter memories by name</span>
+                    <input type="search" id="fileFilter" placeholder="Filter by file name…" maxlength="200">
+                </label>
+                <label>
+                    <span class="visually-hidden">Sort memories</span>
+                    <select id="fileSort">
+                        <option value="newest">Newest first</option>
+                        <option value="oldest">Oldest first</option>
+                        <option value="name">Name A–Z</option>
+                        <option value="name_desc">Name Z–A</option>
+                        <option value="largest">Largest file</option>
+                        <option value="words">Most words</option>
+                    </select>
+                </label>
+                <label class="select-all">
+                    <input type="checkbox" id="selectAllFiles"> <span>Select page</span>
+                </label>
+                <button type="button" class="danger-button" id="deleteSelected" disabled>
+                    Delete selected
+                </button>
+            </div>
+
+            <div class="loading-state" id="filesLoading" hidden>
                 <div class="loading-spinner"></div>
-                <p>Loading your files...</p>
+                <p>Loading your memories…</p>
             </div>
 
-            <div class="files-list" id="filesList">
-
-
-                <div class="empty-state" id="emptyState">
-
-                    <div class="empty-icon">✧</div>
-
-                    <h3>No files uploaded yet</h3>
-
-                    <p>
-                        Upload a document or screenshot above to extract its text
-                        and search inside it.
-                    </p>
-
-                    <button class="empty-upload-button" id="emptyUploadTrigger">
-                        Upload your first file →
-                    </button>
-
-                </div>
-
-            </div>
-
+            <div class="files-list" id="filesList"></div>
+            <nav class="pager" id="filesPager" aria-label="Memory pages" hidden></nav>
         </section>
 
 
-        <!-- MEMORY TIMELINE -->
-        <section class="timeline-section" id="timeline">
-
+        <!-- SEARCH HISTORY -->
+        <section class="search-history-section" id="history" aria-labelledby="historyTitle">
             <div class="section-heading">
-
                 <div>
-                    <span class="section-eyebrow">UPLOAD HISTORY</span>
-
-                    <h2>Upload Timeline</h2>
-
-                    <p>
-                        A chronological log of the files you've indexed.
-                    </p>
+                    <span class="section-eyebrow">SEARCH HISTORY</span>
+                    <h2 id="historyTitle">Your searches</h2>
+                    <p>Saved when you press Search or Enter. Kept until you delete them.</p>
                 </div>
-
-                <div class="timeline-badge-counter" id="timelineStats">
-                    0 files
-                </div>
-
+                <button type="button" class="clear-history-button" id="clearSearchHistory">Clear all</button>
             </div>
-
-            <!-- DYNAMIC CHRONOLOGICAL TIMELINE FEED -->
-            <div class="timeline-feed" id="timelineFeed"></div>
-
-            <!-- EMPTY TIMELINE STATE (when no files yet) -->
-            <div class="timeline-preview" id="timelineEmptyState">
-
-                <div class="timeline-line"></div>
-
-                <div class="timeline-placeholder-icon">
-                    ✧
-                </div>
-
-                <div>
-                    <h3>No upload history yet</h3>
-
-                    <p>
-                        Uploaded documents and images will appear here in chronological order.
-                    </p>
-                </div>
-
-            </div>
-
+            <ul class="history-list" id="searchHistoryList"></ul>
+            <button type="button" class="load-more" id="historyMore" hidden>Show older searches</button>
         </section>
 
 
-        <!-- FOOTER -->
+        <!-- TIMELINE -->
+        <section class="timeline-section" id="timeline" aria-labelledby="timelineTitle">
+            <div class="section-heading">
+                <div>
+                    <span class="section-eyebrow">MEMORY TIMELINE</span>
+                    <h2 id="timelineTitle">When things entered your memory</h2>
+                    <p>Documents you added and searches you made, day by day.</p>
+                </div>
+            </div>
+
+            <div class="timeline-filters">
+                <div class="chip-group" role="group" aria-label="Timeline contents">
+                    <button type="button" class="chip active" data-kind="all" aria-pressed="true">Everything</button>
+                    <button type="button" class="chip" data-kind="documents" aria-pressed="false">Documents</button>
+                    <button type="button" class="chip" data-kind="searches" aria-pressed="false">Searches</button>
+                </div>
+                <label><span>From</span><input type="date" id="timelineFrom"></label>
+                <label><span>To</span><input type="date" id="timelineTo"></label>
+            </div>
+
+            <div class="timeline-feed" id="timelineFeed"></div>
+            <button type="button" class="load-more" id="timelineMore" hidden>Load earlier activity</button>
+        </section>
+
+
         <footer class="workspace-footer">
-
-            <span>
-                RecallQ — Find files by what's inside, not by filename.
-            </span>
-
-            <span>
-                DOCUMENT &amp; OCR IMAGE SEARCH
-            </span>
-
+            <span>RecallQ — Remember what you need, not where you saved it.</span>
+            <span>Text is kept · files are deleted after processing</span>
         </footer>
-
-
     </main>
-
 </div>
 
-{% endblock %}
+<div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
 
+<script type="application/json" id="initialFlashes">{{ flashes|tojson }}</script>
+
+{% endblock %}
 
 {% block page_js %}
 <script src="{{ url_for('static', filename='js/workspace.js') }}"></script>

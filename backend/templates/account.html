@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block title %}RecallQ | Account{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}">
+{% endblock %}
+
+{% block body_class %}auth-page{% endblock %}
+
+{% block content %}
+<main class="account-shell">
+
+    <header class="account-header">
+        <a href="{{ url_for('workspace') }}" class="auth-brand" aria-label="Back to workspace">
+            <span class="auth-brand-icon">R</span>
+            <span>Recall<span class="auth-brand-q">Q</span></span>
+        </a>
+        <a href="{{ url_for('workspace') }}" class="account-back">← Back to workspace</a>
+    </header>
+
+    <h1 class="account-title">Account</h1>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+            <div class="auth-alert {{ category }}" role="status">{{ message }}</div>
+        {% endfor %}
+    {% endwith %}
+
+    <section class="account-card">
+        <h2>Profile</h2>
+        <dl class="account-facts">
+            <div><dt>E-mail</dt><dd>{{ user.email }}</dd></div>
+            <div><dt>Member since</dt><dd>{{ user.created_at.strftime("%d %b %Y") }}</dd></div>
+            <div><dt>Documents</dt><dd>{{ stats.documents }}</dd></div>
+            <div><dt>Searchable chunks</dt><dd>{{ stats.chunks }}</dd></div>
+            <div><dt>Saved searches</dt><dd>{{ stats.searches.total }}</dd></div>
+        </dl>
+
+        <form method="post" action="{{ url_for('auth.update_profile') }}" class="auth-form inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label class="auth-field">
+                <span>Display name</span>
+                <input type="text" name="display_name" value="{{ user.display_name }}"
+                       maxlength="80" required autocomplete="name">
+            </label>
+            <button type="submit" class="auth-submit secondary">Save name</button>
+        </form>
+    </section>
+
+    <section class="account-card">
+        <h2>Change password</h2>
+        <p class="account-note">Other devices signed in to this account will be signed out.</p>
+        <form method="post" action="{{ url_for('auth.change_password') }}" class="auth-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label class="auth-field">
+                <span>Current password</span>
+                <input type="password" name="current_password" required autocomplete="current-password">
+            </label>
+            <label class="auth-field">
+                <span>New password</span>
+                <input type="password" name="new_password" required minlength="8" autocomplete="new-password">
+            </label>
+            <label class="auth-field">
+                <span>Confirm new password</span>
+                <input type="password" name="confirm_password" required minlength="8" autocomplete="new-password">
+            </label>
+            <button type="submit" class="auth-submit secondary">Change password</button>
+        </form>
+    </section>
+
+    <section class="account-card danger">
+        <h2>Delete account</h2>
+        <p class="account-note">
+            This permanently deletes your account, all {{ stats.documents }} document memories,
+            their searchable text, your search history and processing log. It cannot be undone.
+        </p>
+        <form method="post" action="{{ url_for('auth.delete_account') }}" class="auth-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label class="auth-field">
+                <span>Password</span>
+                <input type="password" name="password" required autocomplete="current-password">
+            </label>
+            <label class="auth-field">
+                <span>Type DELETE to confirm</span>
+                <input type="text" name="confirmation" required autocomplete="off" pattern="[Dd][Ee][Ll][Ee][Tt][Ee]">
+            </label>
+            <button type="submit" class="auth-submit danger">Delete my account permanently</button>
+        </form>
+    </section>
+
+    <form method="post" action="{{ url_for('auth.logout') }}" class="account-logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="auth-submit secondary">Sign out</button>
+    </form>
+</main>
+{% endblock %}
