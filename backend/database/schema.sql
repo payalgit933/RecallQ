@@ -160,3 +160,46 @@ CREATE TABLE IF NOT EXISTS processing_events (
 
 CREATE INDEX IF NOT EXISTS processing_events_user_time_idx
     ON processing_events (user_id, created_at DESC);
+
+-- ---------------------------------------------------------------------
+-- Visual Memory: CLIP image embeddings
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS document_embeddings (
+    document_id     INTEGER PRIMARY KEY
+                    REFERENCES documents(id) ON DELETE CASCADE,
+    embedding       REAL[] NOT NULL,
+    model_name      VARCHAR(100) NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT document_embedding_dimension_chk
+        CHECK (
+            array_ndims(embedding) = 1
+            AND cardinality(embedding) = 512
+        )
+);
+
+-- Upgrade older databases where the embedding foreign key is missing.
+-- Remove orphaned embeddings before adding the foreign key.
+DELETE FROM document_embeddings e
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM documents d
+    WHERE d.id = e.document_id
+);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = 'document_embeddings'::regclass
+          AND confrelid = 'documents'::regclass
+          AND contype = 'f'
+    ) THEN
+        ALTER TABLE document_embeddings
+            ADD CONSTRAINT document_embeddings_document_id_fkey
+            FOREIGN KEY (document_id)
+            REFERENCES documents(id)
+            ON DELETE CASCADE;
+    END IF;
+END $$;

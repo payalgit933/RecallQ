@@ -20,3 +20,7 @@ winocr==0.0.15; sys_platform == "win32"
 rapidocr==3.10.1
 onnxruntime==1.32.0
 pytesseract>=0.3.10
+# Visual Memory: OpenCLIP embeddings
+torch==2.14.1
+torchvision==0.29.1
+open_clip_torch==4.3.0
