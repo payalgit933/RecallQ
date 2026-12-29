@@ -184,7 +184,10 @@ def get_search_index(uid: int):
     return current_app.config["SEARCH_CACHE"].get(
         uid,
         storage().corpus_signature(uid),
-        lambda: storage().load_search_corpus(uid),
+        lambda: (
+            storage().load_search_corpus(uid),
+            storage().load_visual_search_corpus(uid),
+        ),
     )
 
 
@@ -520,6 +523,8 @@ def register_routes(app: Flask) -> None:
             return jsonify({"error": "kind must be all, documents or searches."}), 400
         date_from = _date_arg(request.args.get("from"))
         date_to = _date_arg(request.args.get("to"))
+        if date_from and date_to and date_from > date_to:
+            return jsonify({"error": "'From' date must be before 'To' date."}), 400
         return jsonify(storage().get_timeline(
             user_id(),
             kind=kind,
@@ -539,8 +544,9 @@ def register_error_handlers(app: Flask) -> None:
 
     @app.errorhandler(RequestEntityTooLarge)
     def too_large(_error):
+        max_request_mb = current_app.config.get("MAX_REQUEST_MB", Config.MAX_REQUEST_MB)
         message = (
-            f"The upload is larger than {Config.MAX_REQUEST_MB} MB in total. "
+            f"The upload is larger than {max_request_mb} MB in total. "
             "Upload fewer or smaller files at a time."
         )
         if wants_json() or request.path == "/upload":

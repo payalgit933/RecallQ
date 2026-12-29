@@ -13,6 +13,7 @@ greyscale, small images upscaled and very large ones downscaled.
 import logging
 import os
 import sys
+import threading
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,7 @@ MAX_UPSCALE = 3.0
 
 # Lazy-loaded RapidOCR instance. Models are loaded only when OCR is needed.
 _rapidocr_engine = None
+_rapidocr_lock = threading.Lock()
 
 
 def prepare_image(image):
@@ -77,7 +79,9 @@ def _rapidocr_ocr(image) -> str:
     from rapidocr import RapidOCR
 
     if _rapidocr_engine is None:
-        _rapidocr_engine = RapidOCR()
+        with _rapidocr_lock:
+            if _rapidocr_engine is None:
+                _rapidocr_engine = RapidOCR()
 
     result = _rapidocr_engine(image)
 

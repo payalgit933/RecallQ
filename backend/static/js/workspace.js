@@ -270,15 +270,27 @@ document.addEventListener("DOMContentLoaded", () => {
     uploadArea.addEventListener("drop", event => uploadFiles(event.dataTransfer.files));
 
     const MAX_FILE_BYTES = 25 * 1024 * 1024;
+    const MAX_REQUEST_BYTES = 100 * 1024 * 1024;
+    const MAX_FILES_PER_UPLOAD = 50;
 
     function uploadFiles(fileList) {
         const files = Array.from(fileList || []);
         if (!files.length) return;
 
         const tooBig = files.filter(file => file.size > MAX_FILE_BYTES);
-        const accepted = files.filter(file => file.size <= MAX_FILE_BYTES);
+        let accepted = files.filter(file => file.size <= MAX_FILE_BYTES);
         tooBig.forEach(file => toast(`${file.name} is larger than 25 MB and was skipped.`, "error"));
         if (!accepted.length) return;
+
+        if (accepted.length > MAX_FILES_PER_UPLOAD) {
+            toast(`Upload at most ${MAX_FILES_PER_UPLOAD} files at a time.`, "error");
+            return;
+        }
+        const totalBytes = accepted.reduce((sum, file) => sum + file.size, 0);
+        if (totalBytes > MAX_REQUEST_BYTES) {
+            toast("Selected files exceed the 100 MB total upload limit. Upload fewer files at a time.", "error");
+            return;
+        }
 
         const form = new FormData();
         accepted.forEach(file => form.append("files", file));
@@ -486,8 +498,14 @@ document.addEventListener("DOMContentLoaded", () => {
                     <span>${markSpans(passage.text, passage.highlights)}</span>
                 </a>`).join("");
 
+            const isVisualOnly = result.search_type === "visual" && !result.matching_chunks;
             const ocr = result.ocr_extracted ? `<span class="mini-pill">OCR</span>` : "";
+            const visual = result.search_type === "visual" ? `<span class="mini-pill">Visual</span>` : "";
             const added = result.upload_time ? ` · added ${escapeHtml(relativeTime(result.upload_time))}` : "";
+            const matchMeta = isVisualOnly ? "Visual match" : plural(result.matching_chunks, "matching chunk");
+            const openHref = isVisualOnly
+                ? previewUrl(result.stored_name)
+                : previewUrl(result.stored_name, searchState.query, result.best_chunk_index);
 
             item.innerHTML = `
                 <div class="search-result-thumbnail" aria-hidden="true">${fileIcon(result.file_type)}</div>
@@ -499,8 +517,8 @@ document.addEventListener("DOMContentLoaded", () => {
                             <span>${escapeHtml(result.search_type)}</span>
                         </span>
                     </div>
-                    <small>${typeLabel(result.file_type)} · ${formatSize(result.size)}${added} ${ocr}
-                        · ${plural(result.matching_chunks, "matching chunk")}</small>
+                    <small>${typeLabel(result.file_type)} · ${formatSize(result.size)}${added} ${ocr} ${visual}
+                        · ${matchMeta}</small>
                     <div class="search-result-snippet">${markSpans(result.matching_content, result.highlights)}</div>
                     ${passages ? `<details class="more-passages"><summary>${plural(result.passages.length - 1, "more passage")}</summary>${passages}</details>` : ""}
                     <div class="search-result-explanation">
@@ -509,8 +527,8 @@ document.addEventListener("DOMContentLoaded", () => {
                     </div>
                 </div>
                 <a class="search-result-preview" target="_blank" rel="noopener"
-                   href="${previewUrl(result.stored_name, searchState.query, result.best_chunk_index)}">
-                    Open at match
+                   href="${openHref}">
+                    ${isVisualOnly ? "Open memory" : "Open at match"}
                 </a>`;
             item.querySelector(".result-title").textContent = result.document_name;
             item.addEventListener("click", event => {
@@ -802,7 +820,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // DOCUMENT MEMORIES
     // =================================================================
 
-    const filesState = { type: "", q: "", sort: "newest", page: 1, selected: new Set(), items: [] };
+    const filesState = { type: "", q: "", sort: "newest", page: 1, selected: new Map(), items: [] };
     const filesRequest = latestOnly();
     let filterTimer = null;
 
@@ -867,7 +885,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 </div>`;
             row.querySelector("strong").textContent = file.name;
             row.querySelector(".row-check").addEventListener("change", event => {
-                if (event.target.checked) filesState.selected.add(file.stored_name);
+                if (event.target.checked) filesState.selected.set(file.stored_name, file.name);
                 else filesState.selected.delete(file.stored_name);
                 updateSelectionUi();
             });
@@ -913,6 +931,7 @@ document.addEventListener("DOMContentLoaded", () => {
             });
             filesState.type = card.dataset.filter;
             filesState.page = 1;
+            filesState.selected.clear();
             loadFiles();
         });
     });
@@ -922,6 +941,7 @@ document.addEventListener("DOMContentLoaded", () => {
         filterTimer = setTimeout(() => {
             filesState.q = $("fileFilter").value.trim();
             filesState.page = 1;
+            filesState.selected.clear();
             loadFiles();
         }, 300);
     });
@@ -934,7 +954,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     $("selectAllFiles").addEventListener("change", event => {
         filesState.items.forEach(item => {
-            if (event.target.checked) filesState.selected.add(item.stored_name);
+            if (event.target.checked) filesState.selected.set(item.stored_name, item.name);
             else filesState.selected.delete(item.stored_name);
         });
         $("filesList").querySelectorAll(".row-check").forEach(box => { box.checked = event.target.checked; });
@@ -942,9 +962,10 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     $("deleteSelected").addEventListener("click", () => {
-        const names = [...filesState.selected];
-        const known = new Map(filesState.items.map(i => [i.stored_name, i]));
-        deleteDocuments(names.map(n => known.get(n) || { stored_name: n, name: n }));
+        const selectedFiles = [...filesState.selected.entries()].map(
+            ([stored_name, name]) => ({ stored_name, name })
+        );
+        deleteDocuments(selectedFiles);
     });
 
     // =================================================================
@@ -1026,10 +1047,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
     async function loadTimeline(reset = false) {
         const feed = $("timelineFeed");
-        const isLatest = timelineRequest();
-        const offset = reset ? 0 : timelineState.offset;
         const from = $("timelineFrom").value;
         const to = $("timelineTo").value;
+        if (from && to && from > to) {
+            toast("The 'from' date must be before the 'to' date.", "error");
+            return;
+        }
+        const isLatest = timelineRequest();
+        const offset = reset ? 0 : timelineState.offset;
         const params = new URLSearchParams({
             kind: timelineState.kind, limit: 30, offset, tz_offset: TZ_OFFSET,
         });

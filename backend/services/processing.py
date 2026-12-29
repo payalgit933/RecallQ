@@ -135,10 +135,20 @@ def process_upload(
 
         if is_image:
             # Import lazily so ordinary documents don't load PyTorch/OpenCLIP.
-            from services.clip_engine import generate_image_embedding
+            try:
+                from services.clip_engine import generate_image_embedding
 
-            visual_embedding = generate_image_embedding(temp_path)
-            visual_model_name = "ViT-B-32/laion2b_s34b_b79k"
+                visual_embedding = generate_image_embedding(temp_path)
+                visual_model_name = "ViT-B-32/laion2b_s34b_b79k"
+            except Exception as error:
+                logger.warning("Visual embedding failed for %s: %s", name, error)
+                if not chunks:
+                    return finish(_outcome(
+                        "failed",
+                        name,
+                        extraction.get("error")
+                        or "No readable text was found and visual indexing failed.",
+                    ))
 
         record = {
             "name": name,
@@ -158,10 +168,11 @@ def process_upload(
                 "ocr_engine": extraction.get("engine"),
                 "ocr_pages": extraction.get("ocr_pages", 0),
                 "source_kind": "image" if is_image else "document",
+                "visual_indexed": visual_embedding is not None,
             },
         }
 
-        if is_image:
+        if is_image and visual_embedding is not None:
             record["visual_embedding"] = visual_embedding
             record["visual_model_name"] = visual_model_name
 

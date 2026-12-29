@@ -12,7 +12,19 @@
     <div class="preview-header">
         <div class="preview-title">
             <span class="preview-eyebrow">
-                {{ "IMAGE MEMORY (OCR)" if document.category == "image" else "DOCUMENT MEMORY" }}
+                {% if document.category == "image" %}
+                    {% if document.has_text and document.has_visual_embedding %}
+                        IMAGE MEMORY (OCR + VISUAL)
+                    {% elif document.has_text %}
+                        IMAGE MEMORY (OCR)
+                    {% elif document.has_visual_embedding %}
+                        IMAGE MEMORY (VISUAL)
+                    {% else %}
+                        IMAGE MEMORY
+                    {% endif %}
+                {% else %}
+                    DOCUMENT MEMORY
+                {% endif %}
             </span>
             <h1>{{ document.name }}</h1>
 
@@ -61,8 +73,22 @@
     {% endif %}
 
     <div class="privacy-notice">
-        🛡️ RecallQ stores this memory as extracted text, searchable chunks and a SHA-256 fingerprint.
-        The uploaded file itself was deleted once the text was safely saved.
+        {% if document.category == "image" and document.has_text and document.has_visual_embedding %}
+            🛡️ RecallQ stores this image memory as extracted text, searchable chunks, a visual CLIP embedding, and a SHA-256 fingerprint.
+        {% elif document.category == "image" and document.has_visual_embedding %}
+            🛡️ RecallQ stores this image memory as a visual CLIP embedding and a SHA-256 fingerprint.
+        {% elif document.has_text %}
+            🛡️ RecallQ stores this memory as extracted text, searchable chunks, and a SHA-256 fingerprint.
+        {% else %}
+            🛡️ No searchable representation is currently available for this memory.
+        {% endif %}
+        {% if original_available %}
+            The original file is currently available on this server.
+        {% elif document.has_text or document.has_visual_embedding %}
+            The original file is currently unavailable. RecallQ retains its indexed memory for searching.
+        {% else %}
+            The original file is currently unavailable.
+        {% endif %}
     </div>
 
     <h2 class="preview-section-title">Searchable chunks</h2>
@@ -74,7 +100,17 @@
                 <div class="chunk-text">{{ chunk.html }}</div>
             </article>
         {% else %}
-            <p class="preview-empty">This memory has no searchable chunks.</p>
+            <p class="preview-empty">
+                {% if document.category == "image" and document.has_visual_embedding and not document.has_text %}
+                    No text was extracted by OCR. This image is stored as a visual memory and can be found through visual search.
+                {% elif document.category == "image" and not document.has_text and not document.has_visual_embedding %}
+                    No searchable content is available for this image (neither OCR text nor a visual embedding was found).
+                {% elif document.category == "image" and document.has_text %}
+                    OCR text is available, but no searchable chunks are currently displayed.
+                {% else %}
+                    This memory has no searchable chunks.
+                {% endif %}
+            </p>
         {% endfor %}
     </div>
 
