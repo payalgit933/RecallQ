@@ -54,6 +54,8 @@ def process_upload(
     extension = extension_of(name)
     size = None
     temp_path = None
+    retained_path = None
+    saved_to_db = False
 
     def finish(outcome: Dict[str, Any]) -> Dict[str, Any]:
         duration = int((time.monotonic() - started) * 1000)
@@ -176,8 +178,14 @@ def process_upload(
             record["visual_embedding"] = visual_embedding
             record["visual_model_name"] = visual_model_name
 
+        final_path = work_dir / stored_name
+        temp_path.replace(final_path)
+        temp_path = None
+        retained_path = final_path
+
         try:
             document = storage.save_document(user_id, stored_name, record)
+            saved_to_db = True
         except DuplicateDocument:
             # Same file uploaded twice at the same moment.
             existing = storage.find_by_hash(user_id, document_hash) or {}
@@ -221,3 +229,5 @@ def process_upload(
     finally:
         if temp_path is not None:
             purge_original_upload(temp_path)
+        if retained_path is not None and not saved_to_db:
+            purge_original_upload(retained_path)

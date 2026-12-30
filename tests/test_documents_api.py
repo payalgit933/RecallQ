@@ -20,9 +20,18 @@ class UploadTests(DatabaseTestCase):
         super().setUp()
         self.register()
         self.upload_dir = self.app.config["UPLOAD_FOLDER"]
+        for path in self.upload_dir.iterdir():
+            if path.is_file():
+                path.unlink()
 
     def leftover_files(self):
         return [p for p in self.upload_dir.iterdir() if p.is_file()]
+
+    def part_files(self):
+        return [
+            p for p in self.upload_dir.iterdir()
+            if p.is_file() and p.name.endswith(".part")
+        ]
 
     def upload_with_visual_embedding(self, *files):
         """Upload images using a predictable fake CLIP embedding."""
@@ -60,8 +69,12 @@ class UploadTests(DatabaseTestCase):
             {PDF.name, DOCX.name, TXT.name},
         )
 
-        # Originals are deleted once the memory is stored.
-        self.assertEqual(self.leftover_files(), [])
+        # Originals are retained at their stored filenames with no .part files left.
+        expected_stored = {r["stored_name"] for r in data["results"]}
+        for stored_name in expected_stored:
+            self.assertTrue((self.upload_dir / stored_name).is_file())
+        self.assertEqual({p.name for p in self.leftover_files()}, expected_stored)
+        self.assertEqual(self.part_files(), [])
 
     def test_persisted_text_and_chunks(self):
         self.upload(PDF)
@@ -75,7 +88,8 @@ class UploadTests(DatabaseTestCase):
         self.assertTrue(document["privacy_protected"])
 
     def test_duplicate_detection(self):
-        self.upload(TXT)
+        first = self.upload(TXT).get_json()["results"][0]
+        original_stored = first["stored_name"]
 
         response = self.upload((TXT.read_bytes(), "Copy_of_notes.txt"))
 
@@ -86,6 +100,9 @@ class UploadTests(DatabaseTestCase):
         self.assertIn(TXT.name, result["message"])
         self.assertTrue(response.get_json()["files"][0]["redundancy_prevented"])
         self.assertEqual(self.client.get("/files").get_json()["total"], 1)
+        self.assertTrue((self.upload_dir / original_stored).is_file())
+        self.assertEqual({p.name for p in self.leftover_files()}, {original_stored})
+        self.assertEqual(self.part_files(), [])
 
     def test_invalid_files_are_rejected_with_reasons(self):
         response = self.upload(
@@ -105,6 +122,7 @@ class UploadTests(DatabaseTestCase):
 
         self.assertEqual(self.client.get("/files").get_json()["total"], 0)
         self.assertEqual(self.leftover_files(), [])
+        self.assertEqual(self.part_files(), [])
 
     def test_mixed_results_return_207(self):
         response = self.upload(TXT, (b"", "empty.txt"))
@@ -132,7 +150,8 @@ class UploadTests(DatabaseTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_failed_database_write_keeps_old_memories_and_cleans_up(self):
-        self.upload(TXT)
+        first = self.upload(TXT).get_json()["results"][0]
+        original_stored = first["stored_name"]
 
         storage = self.app.config["STORAGE"]
 
@@ -146,7 +165,9 @@ class UploadTests(DatabaseTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json()["results"][0]["status"], "failed")
         self.assertEqual(self.client.get("/files").get_json()["total"], 1)
-        self.assertEqual(self.leftover_files(), [])
+        self.assertTrue((self.upload_dir / original_stored).is_file())
+        self.assertEqual({p.name for p in self.leftover_files()}, {original_stored})
+        self.assertEqual(self.part_files(), [])
 
     def test_partial_chunk_write_rolls_back(self):
         """A failure in the middle of the transaction leaves no half document."""
@@ -205,10 +226,13 @@ class UploadTests(DatabaseTestCase):
         self.assertEqual(response.status_code, 200)
 
         document = response.get_json()["results"][0]["document"]
+        stored_name = document["stored_name"]
 
         self.assertTrue(document["ocr_extracted"])
         self.assertEqual(document["category"], "image")
-        self.assertEqual(self.leftover_files(), [])
+        self.assertTrue((self.upload_dir / stored_name).is_file())
+        self.assertEqual({p.name for p in self.leftover_files()}, {stored_name})
+        self.assertEqual(self.part_files(), [])
 
         results = self.client.get(
             "/search?q=placement+cell+coding+challenge"
@@ -239,13 +263,16 @@ class UploadTests(DatabaseTestCase):
         self.assertIn("visual memory", result["message"].lower())
 
         document = result["document"]
+        stored_name = document["stored_name"]
 
         self.assertEqual(document["category"], "image")
         self.assertFalse(document["has_text"])
         self.assertEqual(document["chunk_count"], 0)
 
         self.assertEqual(self.client.get("/files").get_json()["total"], 1)
-        self.assertEqual(self.leftover_files(), [])
+        self.assertTrue((self.upload_dir / stored_name).is_file())
+        self.assertEqual({p.name for p in self.leftover_files()}, {stored_name})
+        self.assertEqual(self.part_files(), [])
 
 
 class DocumentManagementTests(DatabaseTestCase):
