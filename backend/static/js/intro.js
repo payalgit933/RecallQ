@@ -19,6 +19,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let introFinished = false;
     let autoFinishTimer;
+    let exitTimer;
     let typingTimer;
     let statusTimers = [];
 
@@ -31,6 +32,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // Clear all active timers.
     function clearIntroTimers() {
         window.clearTimeout(autoFinishTimer);
+        window.clearTimeout(exitTimer);
         window.clearTimeout(typingTimer);
 
         statusTimers.forEach((timer) => {
@@ -98,18 +100,20 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     // Finish the intro.
-  function finishIntro() {
-    if (introFinished) return;
+    function finishIntro() {
+        if (introFinished) return;
 
-    introFinished = true;
-    clearIntroTimers();
+        introFinished = true;
+        clearIntroTimers();
 
-    intro.classList.add("intro-exit");
+        intro.classList.add("intro-exit");
 
-    window.setTimeout(() => {
-        window.location.href = "/workspace";
-    }, 800);
-}
+        exitTimer = window.setTimeout(() => {
+            if (introFinished) {
+                intro.style.display = "none";
+            }
+        }, 800);
+    }
 
 function replayIntro() {
     if (!intro.isConnected) return;
