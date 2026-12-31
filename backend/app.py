@@ -38,13 +38,17 @@ from services.auth import (
 from services.ocr import available_engines
 from services.processing import process_upload
 from services.search_engine import SearchIndexCache, find_highlights, parse_query
-from services.validation import ALLOWED_EXTENSIONS
+from services.validation import ALLOWED_EXTENSIONS, clean_display_name, extension_of
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("RecallQ")
 
 SEARCH_SORTS = {"relevance", "newest", "oldest", "name"}
 SEARCH_TYPES = {"", "pdf", "docx", "txt", "image", "document"}
+INLINE_TEXT_EXTENSIONS = {".txt", ".md"}
+INLINE_ORIGINAL_EXTENSIONS = {
+    ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif",
+} | INLINE_TEXT_EXTENSIONS
 
 
 def create_app(overrides=None) -> Flask:
@@ -206,6 +210,30 @@ def highlight_markup(text: str, terms, phrases=()) -> Markup:
     return Markup("").join(pieces)
 
 
+def _resolve_stored_original(folder: Path, stored_name: str):
+    """Return the resolved original file inside ``folder``, or None."""
+
+    if not stored_name or not isinstance(stored_name, str):
+        return None
+    if stored_name in (".", "..") or "/" in stored_name or "\\" in stored_name:
+        return None
+    if Path(stored_name).name != stored_name or stored_name.lower().endswith(".part"):
+        return None
+
+    base_dir = folder.resolve()
+    candidate = folder / stored_name
+    if candidate.is_symlink():
+        return None
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        return None
+
+    if resolved.parent != base_dir or not resolved.is_file():
+        return None
+    return resolved
+
+
 # ======================================================================
 # Routes
 # ======================================================================
@@ -350,7 +378,10 @@ def register_routes(app: Flask) -> None:
             }
             for chunk in document["chunks"]
         ]
-        original_available = (current_app.config["UPLOAD_FOLDER"] / stored_name).is_file()
+        original_available = (
+            _resolve_stored_original(current_app.config["UPLOAD_FOLDER"], stored_name)
+            is not None
+        )
 
         return render_template(
             "document_preview.html",
@@ -368,15 +399,38 @@ def register_routes(app: Flask) -> None:
     @app.route("/preview/<stored_name>/original", methods=["GET"])
     @login_required
     def legacy_original(stored_name):
-        """Originals kept by RecallQ versions before images were purged."""
+        """Serve the authenticated user's retained original uploaded file."""
 
         document = storage().get_document(user_id(), stored_name, with_chunks=False)
         if not document:
             abort(404)
-        folder = current_app.config["UPLOAD_FOLDER"]
-        if not (folder / stored_name).is_file():
+
+        resolved = _resolve_stored_original(
+            current_app.config["UPLOAD_FOLDER"], stored_name
+        )
+        if resolved is None:
             abort(404)
-        return send_from_directory(folder, stored_name, as_attachment=False)
+
+        extension = extension_of(resolved.name)
+        as_attachment = extension not in INLINE_ORIGINAL_EXTENSIONS
+        download_name = clean_display_name(document.get("name")) or resolved.name
+        mimetype = (
+            "text/plain"
+            if extension in INLINE_TEXT_EXTENSIONS
+            else None
+        )
+
+        response = send_from_directory(
+            resolved.parent,
+            resolved.name,
+            as_attachment=as_attachment,
+            download_name=download_name,
+            mimetype=mimetype,
+            max_age=0,
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Pragma"] = "no-cache"
+        return response
 
     def _remove_legacy_files(names):
         folder = current_app.config["UPLOAD_FOLDER"]

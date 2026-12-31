@@ -383,17 +383,28 @@ class DocumentManagementTests(DatabaseTestCase):
 
 class LegacyFileTests(DatabaseTestCase):
 
+    def setUp(self):
+        super().setUp()
+        self.upload_dir = self.app.config["UPLOAD_FOLDER"]
+        for path in self.upload_dir.iterdir():
+            if path.is_file():
+                path.unlink()
+
     def test_legacy_original_served_only_to_owner_and_removed_on_delete(self):
         self.register()
         self.upload(TXT)
 
         stored = self.client.get("/files").get_json()["items"][0]["stored_name"]
-        legacy = self.app.config["UPLOAD_FOLDER"] / stored
+        legacy = self.upload_dir / stored
         legacy.write_bytes(b"legacy original")
 
         response = self.client.get(f"/preview/{stored}/original")
 
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, b"legacy original")
+        self.assertEqual(response.headers.get("Cache-Control"), "private, no-store")
+        self.assertEqual(response.headers.get("Pragma"), "no-cache")
+        self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
         response.close()
 
         other = self.new_client()
@@ -407,6 +418,141 @@ class LegacyFileTests(DatabaseTestCase):
         self.api("DELETE", f"/delete/{stored}")
 
         self.assertFalse(os.path.exists(legacy))
+
+    def test_original_missing_file_returns_404(self):
+        self.register()
+        self.upload(TXT)
+
+        stored = self.client.get("/files").get_json()["items"][0]["stored_name"]
+        (self.upload_dir / stored).unlink()
+
+        response = self.client.get(f"/preview/{stored}/original")
+        self.assertEqual(response.status_code, 404)
+        response.close()
+
+    def test_original_rejects_traversal_and_part_filenames(self):
+        from app import _resolve_stored_original
+
+        self.register()
+        part_file = self.upload_dir / "temp_upload.txt.part"
+        part_file.write_bytes(b"partial upload")
+
+        outside_file = self.upload_dir.parent / "recallq_outside_secret.txt"
+        outside_file.write_bytes(b"outside")
+        try:
+            self.assertIsNone(_resolve_stored_original(self.upload_dir, "."))
+            self.assertIsNone(_resolve_stored_original(self.upload_dir, ".."))
+            self.assertIsNone(_resolve_stored_original(self.upload_dir, f"../{outside_file.name}"))
+            self.assertIsNone(_resolve_stored_original(self.upload_dir, f"..\\{outside_file.name}"))
+            self.assertIsNone(_resolve_stored_original(self.upload_dir, "nested/file.txt"))
+            self.assertIsNone(_resolve_stored_original(self.upload_dir, part_file.name))
+            symlink = self.upload_dir / "linked_original.txt"
+
+            try:
+                symlink.symlink_to(outside_file)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                self.assertIsNone(
+                    _resolve_stored_original(self.upload_dir, symlink.name)
+                )
+            finally:
+                symlink.unlink(missing_ok=True)
+
+
+            storage = self.app.config["STORAGE"]
+            with mock.patch.object(
+                storage,
+                "get_document",
+                return_value={"name": "temp.txt", "stored_name": part_file.name},
+            ):
+                part_resp = self.client.get(f"/preview/{part_file.name}/original")
+                self.assertEqual(part_resp.status_code, 404)
+                part_resp.close()
+
+            with mock.patch.object(
+                storage,
+                "get_document",
+                return_value={"name": "secret.txt", "stored_name": f"../{outside_file.name}"},
+            ):
+                trav_resp = self.client.get(f"/preview/..%2F{outside_file.name}/original")
+                self.assertEqual(trav_resp.status_code, 404)
+                trav_resp.close()
+        finally:
+            outside_file.unlink(missing_ok=True)
+            part_file.unlink(missing_ok=True)
+
+    def test_original_inline_and_attachment_headers(self):
+        import io
+        import sys
+        from PIL import Image
+
+        self.register()
+        self.upload(PDF, DOCX, TXT, (b"# Heading\nMarkdown body", "notes.md"))
+
+        img_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), "blue").save(img_buf, "PNG")
+        fake_clip = mock.Mock()
+        fake_clip.generate_image_embedding.return_value = [0.01] * 512
+        original_module = sys.modules.get("services.clip_engine")
+        sys.modules["services.clip_engine"] = fake_clip
+        try:
+            img_upload = self.upload((img_buf.getvalue(), "photo.png"))
+            self.assertEqual(img_upload.status_code, 200)
+        finally:
+            if original_module is None:
+                sys.modules.pop("services.clip_engine", None)
+            else:
+                sys.modules["services.clip_engine"] = original_module
+
+        items = {
+            item["name"]: item["stored_name"]
+            for item in self.client.get("/files").get_json()["items"]
+        }
+
+        # PDF served inline with private no-store headers and display filename.
+        pdf_resp = self.client.get(f"/preview/{items[PDF.name]}/original")
+        self.assertEqual(pdf_resp.status_code, 200)
+        self.assertIn("inline", pdf_resp.headers.get("Content-Disposition", "").lower())
+        self.assertIn(PDF.name, pdf_resp.headers.get("Content-Disposition", ""))
+        self.assertIn("application/pdf", pdf_resp.headers.get("Content-Type", ""))
+        self.assertEqual(pdf_resp.headers.get("Cache-Control"), "private, no-store")
+        self.assertEqual(pdf_resp.headers.get("Pragma"), "no-cache")
+        self.assertEqual(pdf_resp.headers.get("X-Content-Type-Options"), "nosniff")
+        pdf_resp.close()
+
+        # PNG image served inline with private no-store headers.
+        img_resp = self.client.get(f"/preview/{items['photo.png']}/original")
+        self.assertEqual(img_resp.status_code, 200)
+        self.assertIn("inline", img_resp.headers.get("Content-Disposition", "").lower())
+        self.assertIn("photo.png", img_resp.headers.get("Content-Disposition", ""))
+        self.assertIn("image/png", img_resp.headers.get("Content-Type", ""))
+        self.assertEqual(img_resp.headers.get("Cache-Control"), "private, no-store")
+        self.assertEqual(img_resp.headers.get("Pragma"), "no-cache")
+        self.assertEqual(img_resp.headers.get("X-Content-Type-Options"), "nosniff")
+        img_resp.close()
+
+        # TXT and Markdown served inline with text/plain; charset=utf-8.
+        for name in (TXT.name, "notes.md"):
+            text_resp = self.client.get(f"/preview/{items[name]}/original")
+            self.assertEqual(text_resp.status_code, 200)
+            self.assertIn("inline", text_resp.headers.get("Content-Disposition", "").lower())
+            self.assertIn(name, text_resp.headers.get("Content-Disposition", ""))
+            self.assertEqual(text_resp.headers.get("Content-Type"), "text/plain; charset=utf-8")
+            self.assertEqual(text_resp.headers.get("Cache-Control"), "private, no-store")
+            self.assertEqual(text_resp.headers.get("Pragma"), "no-cache")
+            self.assertEqual(text_resp.headers.get("X-Content-Type-Options"), "nosniff")
+            text_resp.close()
+
+        # DOCX served as attachment with private no-store headers.
+        docx_resp = self.client.get(f"/preview/{items[DOCX.name]}/original")
+        self.assertEqual(docx_resp.status_code, 200)
+        self.assertIn("attachment", docx_resp.headers.get("Content-Disposition", "").lower())
+        self.assertIn(DOCX.name, docx_resp.headers.get("Content-Disposition", ""))
+        self.assertEqual(docx_resp.headers.get("Cache-Control"), "private, no-store")
+        self.assertEqual(docx_resp.headers.get("Pragma"), "no-cache")
+        self.assertEqual(docx_resp.headers.get("X-Content-Type-Options"), "nosniff")
+        docx_resp.close()
 
 
 if __name__ == "__main__":
