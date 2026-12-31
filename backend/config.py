@@ -56,7 +56,7 @@ class Config:
     UPLOAD_FOLDER = Path(os.getenv("UPLOAD_FOLDER") or (BASE_DIR / "uploads"))
     MAX_FILE_MB = env_int("MAX_FILE_MB", 25)
     MAX_REQUEST_MB = env_int("MAX_REQUEST_MB", 100)
-    MAX_FILES_PER_UPLOAD = env_int("MAX_FILES_PER_UPLOAD", 20)
+    MAX_FILES_PER_UPLOAD = env_int("MAX_FILES_PER_UPLOAD", 50)
 
     # ---- OCR ---------------------------------------------------------------
     OCR_LANGUAGE = os.getenv("OCR_LANGUAGE", "en-US")

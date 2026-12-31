@@ -23,6 +23,7 @@ change (see ``SearchIndexCache``).
 
 import bisect
 import difflib
+import logging
 import math
 import re
 import threading
@@ -30,6 +31,11 @@ import unicodedata
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+logger = logging.getLogger(__name__)
+
+# Minimum CLIP cosine similarity for an image to count as a visual match.
+VISUAL_SIMILARITY_THRESHOLD = 0.22
 
 # ----------------------------------------------------------------------
 # Text analysis
@@ -222,10 +228,17 @@ def preprocess_query(query: str) -> Dict[str, Any]:
 # ----------------------------------------------------------------------
 
 class SearchIndex:
-    """In-memory index over one user's chunks."""
+    """In-memory index over one user's chunks and visual embeddings."""
 
-    def __init__(self, records: List[Dict[str, Any]]):
+    def __init__(
+        self,
+        records: List[Dict[str, Any]],
+        visual_records: Optional[List[Dict[str, Any]]] = None,
+    ):
         self.records = records
+        self.visual_records: List[Dict[str, Any]] = []
+        self.visual_documents: Dict[str, Dict[str, Any]] = {}
+        self._visual_matrix = None
         self.documents: Dict[str, Dict[str, Any]] = {}
         self.stem_postings: Dict[str, Set[int]] = {}
         self.raw_postings: Dict[str, Set[int]] = {}
@@ -285,6 +298,45 @@ class SearchIndex:
 
         self.max_idf = max(self.idf.values(), default=1.0)
         self.vocabulary = sorted(self.raw_postings)
+
+        if visual_records:
+            valid_visual = [
+                r for r in visual_records
+                if isinstance(r.get("embedding"), (list, tuple)) and len(r["embedding"]) == 512
+            ]
+            if valid_visual:
+                try:
+                    import numpy as np
+
+                    mat = np.asarray(
+                        [r["embedding"] for r in valid_visual], dtype=np.float32
+                    )
+                    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+                    norms = np.where(norms < 1e-12, 1.0, norms)
+                    self._visual_matrix = mat / norms
+                    self.visual_records = valid_visual
+                    for r in valid_visual:
+                        key = r["stored_name"]
+                        self.visual_documents[key] = {
+                            "document_id": r.get("document_id"),
+                            "stored_name": key,
+                            "name": r.get("name", ""),
+                            "extension": r.get("extension", ""),
+                            "size": r.get("size", 0),
+                            "upload_time": r.get("upload_time"),
+                            "word_count": r.get("word_count", 0),
+                            "ocr_extracted": bool(r.get("ocr_extracted", False)),
+                            "privacy_protected": True,
+                        }
+                        self.name_stems.setdefault(
+                            key,
+                            {
+                                stem(t)
+                                for t in tokenize(r.get("name", "").replace("_", " "))
+                            },
+                        )
+                except Exception as error:
+                    logger.warning("Could not build visual search matrix: %s", error)
 
     # ------------------------------------------------------------------
 
@@ -412,106 +464,145 @@ class SearchIndex:
             if self.records[i]["stored_name"] not in excluded_docs
         }
 
-        if not candidates:
+        # --- TF-IDF similarity & chunk scores -----------------------------
+        chunk_hits: Dict[int, Dict[str, Any]] = {}
+        documents_by_key: Dict[str, Dict[str, Any]] = {}
+
+        if candidates:
+            positions = sorted(candidates)
+            similarity = {i: 0.0 for i in positions}
+            if self.vectorizer is not None and info["terms"]:
+                query_vector = self.vectorizer.transform([" ".join(info["terms"])])
+                if query_vector.nnz:
+                    scores = (self.matrix[positions] @ query_vector.T).toarray().ravel()
+                    similarity = {i: float(s) for i, s in zip(positions, scores)}
+
+            query_sequence = " " + " ".join(
+                s for t, s in zip(info["terms"], info["stems"])
+            ) + " "
+
+            for i in positions:
+                matched_exact = [
+                    info["terms"][k] for k, s in enumerate(exact_sets) if i in s
+                ]
+                matched_partial = [
+                    info["terms"][k] for k, s in enumerate(partial_sets) if i in s
+                ]
+                weight = sum(
+                    term_weights[k] for k, s in enumerate(exact_sets) if i in s
+                ) + 0.6 * sum(
+                    term_weights[k] for k, s in enumerate(partial_sets) if i in s
+                )
+                coverage = weight / total_weight
+
+                adjacency = 1.0 if (
+                    len(info["terms"]) >= 2 and query_sequence in self.stem_sequences[i]
+                ) else 0.0
+                phrase = 1.0 if info["phrases"] else adjacency
+
+                name_cov = 0.0
+                key = self.records[i]["stored_name"]
+                if info["stems"]:
+                    name_cov = len(self.name_stems[key] & set(info["stems"])) / len(info["stems"])
+
+                score = (
+                    0.45 * similarity[i]
+                    + 0.35 * coverage
+                    + 0.10 * phrase
+                    + 0.10 * name_cov
+                )
+
+                chunk_hits[i] = {
+                    "score": score,
+                    "coverage": coverage,
+                    "similarity": similarity[i],
+                    "exact": matched_exact,
+                    "partial": matched_partial,
+                    "adjacent": adjacency > 0,
+                }
+
+            # --- group by document ----------------------------------------
+            grouped: Dict[str, List[int]] = {}
+            for i in chunk_hits:
+                grouped.setdefault(self.records[i]["stored_name"], []).append(i)
+
+            for key, chunk_positions in grouped.items():
+                chunk_positions.sort(key=lambda i: chunk_hits[i]["score"], reverse=True)
+                best = chunk_hits[chunk_positions[0]]
+
+                matched_anywhere = {
+                    term for i in chunk_positions
+                    for term in chunk_hits[i]["exact"] + chunk_hits[i]["partial"]
+                }
+                doc_coverage = sum(
+                    term_weights[k] for k, t in enumerate(info["terms"]) if t in matched_anywhere
+                ) / total_weight
+
+                document = self.documents[key]
+                type_bonus = 0.03 if info["type_hint"] and document["extension"] in (
+                    FILE_TYPE_EXTENSIONS.get(info["type_hint"], set())
+                ) else 0.0
+
+                score = min(1.0, 0.85 * best["score"] + 0.15 * doc_coverage + type_bonus)
+
+                documents_by_key[key] = {
+                    "key": key,
+                    "score": score,
+                    "positions": chunk_positions,
+                    "matched_terms": [t for t in info["terms"] if t in matched_anywhere],
+                    "doc_coverage": doc_coverage,
+                    "visual_similarity": None,
+                }
+
+        # --- visual (CLIP) search for images ------------------------------
+        if (
+            self._visual_matrix is not None
+            and self.visual_records
+            and file_type in ("", "image")
+            and not info["phrases"]
+        ):
+            visual_hits = self._search_visual(
+                info["raw_query"],
+                excluded_docs=excluded_docs,
+                excluded_stems=set(info["excluded"]),
+                date_from=date_from,
+                date_to=date_to,
+                tz_offset_minutes=tz_offset_minutes,
+            )
+            for key, sim in visual_hits.items():
+                # Map CLIP cosine similarity (~0.22..0.38) onto a 0..1 relevance scale.
+                visual_score = min(0.98, max(0.25, (sim - 0.18) / 0.18))
+                if key in documents_by_key:
+                    documents_by_key[key]["visual_similarity"] = sim
+                    documents_by_key[key]["score"] = max(
+                        documents_by_key[key]["score"], visual_score
+                    )
+                else:
+                    documents_by_key[key] = {
+                        "key": key,
+                        "score": visual_score,
+                        "positions": [],
+                        "matched_terms": [],
+                        "doc_coverage": 0.0,
+                        "visual_similarity": sim,
+                    }
+
+        documents = list(documents_by_key.values())
+        if not documents:
             empty["suggestion"] = self.suggest(info["terms"])
             return empty
 
-        # --- TF-IDF similarity -------------------------------------------
-        positions = sorted(candidates)
-        similarity = {i: 0.0 for i in positions}
-        if self.vectorizer is not None and info["terms"]:
-            query_vector = self.vectorizer.transform([" ".join(info["terms"])])
-            if query_vector.nnz:
-                scores = (self.matrix[positions] @ query_vector.T).toarray().ravel()
-                similarity = {i: float(s) for i, s in zip(positions, scores)}
-
-        query_sequence = " " + " ".join(
-            s for t, s in zip(info["terms"], info["stems"])
-        ) + " "
-
-        # --- chunk scores -------------------------------------------------
-        chunk_hits: Dict[int, Dict[str, Any]] = {}
-        for i in positions:
-            matched_exact = [
-                info["terms"][k] for k, s in enumerate(exact_sets) if i in s
-            ]
-            matched_partial = [
-                info["terms"][k] for k, s in enumerate(partial_sets) if i in s
-            ]
-            weight = sum(
-                term_weights[k] for k, s in enumerate(exact_sets) if i in s
-            ) + 0.6 * sum(
-                term_weights[k] for k, s in enumerate(partial_sets) if i in s
-            )
-            coverage = weight / total_weight
-
-            adjacency = 1.0 if (
-                len(info["terms"]) >= 2 and query_sequence in self.stem_sequences[i]
-            ) else 0.0
-            phrase = 1.0 if info["phrases"] else adjacency
-
-            name_cov = 0.0
-            key = self.records[i]["stored_name"]
-            if info["stems"]:
-                name_cov = len(self.name_stems[key] & set(info["stems"])) / len(info["stems"])
-
-            score = (
-                0.45 * similarity[i]
-                + 0.35 * coverage
-                + 0.10 * phrase
-                + 0.10 * name_cov
-            )
-
-            chunk_hits[i] = {
-                "score": score,
-                "coverage": coverage,
-                "similarity": similarity[i],
-                "exact": matched_exact,
-                "partial": matched_partial,
-                "adjacent": adjacency > 0,
-            }
-
-        # --- group by document -------------------------------------------
-        grouped: Dict[str, List[int]] = {}
-        for i, hit in chunk_hits.items():
-            grouped.setdefault(self.records[i]["stored_name"], []).append(i)
-
-        documents = []
-        for key, chunk_positions in grouped.items():
-            chunk_positions.sort(key=lambda i: chunk_hits[i]["score"], reverse=True)
-            best = chunk_hits[chunk_positions[0]]
-
-            matched_anywhere = {
-                term for i in chunk_positions
-                for term in chunk_hits[i]["exact"] + chunk_hits[i]["partial"]
-            }
-            doc_coverage = sum(
-                term_weights[k] for k, t in enumerate(info["terms"]) if t in matched_anywhere
-            ) / total_weight
-
-            document = self.documents[key]
-            type_bonus = 0.03 if info["type_hint"] and document["extension"] in (
-                FILE_TYPE_EXTENSIONS.get(info["type_hint"], set())
-            ) else 0.0
-
-            score = min(1.0, 0.85 * best["score"] + 0.15 * doc_coverage + type_bonus)
-
-            documents.append({
-                "key": key,
-                "score": score,
-                "positions": chunk_positions,
-                "matched_terms": [t for t in info["terms"] if t in matched_anywhere],
-                "doc_coverage": doc_coverage,
-            })
+        def _meta_for(key: str) -> Dict[str, Any]:
+            return self.documents.get(key) or self.visual_documents[key]
 
         documents.sort(key=lambda d: d["score"], reverse=True)
 
         if sort == "newest":
-            documents.sort(key=lambda d: _sort_time(self.documents[d["key"]]), reverse=True)
+            documents.sort(key=lambda d: _sort_time(_meta_for(d["key"])), reverse=True)
         elif sort == "oldest":
-            documents.sort(key=lambda d: _sort_time(self.documents[d["key"]]))
+            documents.sort(key=lambda d: _sort_time(_meta_for(d["key"])))
         elif sort == "name":
-            documents.sort(key=lambda d: (self.documents[d["key"]]["name"] or "").lower())
+            documents.sort(key=lambda d: (_meta_for(d["key"])["name"] or "").lower())
 
         total = len(documents)
         per_page = max(1, min(int(per_page), 50))
@@ -522,7 +613,34 @@ class SearchIndex:
         highlight_terms = info["terms"]
         results = []
         for rank, doc in enumerate(window, start=(page - 1) * per_page + 1):
-            meta = self.documents[doc["key"]]
+            meta = _meta_for(doc["key"])
+            relevance = int(round(doc["score"] * 100))
+            visual_sim = doc.get("visual_similarity")
+
+            if not doc["positions"]:
+                sim_pct = int(round((visual_sim or 0.0) * 100))
+                results.append({
+                    "rank": rank,
+                    "document_name": meta["name"],
+                    "stored_name": meta["stored_name"],
+                    "file_type": meta["extension"],
+                    "size": meta.get("size") or 0,
+                    "upload_time": _iso(meta.get("upload_time")),
+                    "ocr_extracted": bool(meta.get("ocr_extracted")),
+                    "relevance_score": relevance,
+                    "matching_content": "Matched visually by image content (visual memory).",
+                    "highlights": [],
+                    "best_chunk_index": 0,
+                    "passages": [],
+                    "matching_chunks": 0,
+                    "matched_terms": [],
+                    "search_type": "visual",
+                    "reason": (
+                        f"Matched visually using CLIP image-text similarity ({sim_pct}%)."
+                    ),
+                })
+                continue
+
             passages = []
             for i in doc["positions"][:passages_per_document]:
                 record = self.records[i]
@@ -542,7 +660,13 @@ class SearchIndex:
                 else "partial" if not best_hit["exact"] and best_hit["partial"]
                 else "keyword"
             )
-            relevance = int(round(doc["score"] * 100))
+            reason = explain(
+                meta, info, doc, best_hit, len(doc["positions"]), relevance
+            )
+            if visual_sim is not None:
+                reason += (
+                    f" Also matched visually ({int(round(visual_sim * 100))}% CLIP similarity)."
+                )
 
             results.append({
                 "rank": rank,
@@ -560,9 +684,7 @@ class SearchIndex:
                 "matching_chunks": len(doc["positions"]),
                 "matched_terms": doc["matched_terms"],
                 "search_type": search_type,
-                "reason": explain(
-                    meta, info, doc, best_hit, len(doc["positions"]), relevance
-                ),
+                "reason": reason,
             })
 
         return {
@@ -575,6 +697,54 @@ class SearchIndex:
             "suggestion": None,
             "parsed": _public_parse(info),
         }
+
+    def _search_visual(
+        self,
+        raw_query: str,
+        excluded_docs: Set[str],
+        excluded_stems: Set[str],
+        date_from: Optional[date],
+        date_to: Optional[date],
+        tz_offset_minutes: int,
+    ) -> Dict[str, float]:
+        """Score user image embeddings with CLIP text-to-image cosine similarity."""
+
+        allowed_indices = []
+        for idx, record in enumerate(self.visual_records):
+            key = record["stored_name"]
+            if key in excluded_docs:
+                continue
+            if excluded_stems and (self.name_stems.get(key, set()) & excluded_stems):
+                continue
+            uploaded = _as_date(record.get("upload_time"), tz_offset_minutes)
+            if date_from and uploaded and uploaded < date_from:
+                continue
+            if date_to and uploaded and uploaded > date_to:
+                continue
+            allowed_indices.append(idx)
+
+        if not allowed_indices:
+            return {}
+
+        try:
+            import numpy as np
+            from services.clip_engine import generate_text_embedding
+
+            query_vec = np.asarray(generate_text_embedding(raw_query), dtype=np.float32)
+            norm = float(np.linalg.norm(query_vec))
+            if norm < 1e-12:
+                return {}
+            query_vec = query_vec / norm
+            similarities = self._visual_matrix[allowed_indices] @ query_vec
+        except Exception as error:
+            logger.info("Visual search skipped: %s", error)
+            return {}
+
+        hits: Dict[str, float] = {}
+        for idx, sim in zip(allowed_indices, similarities.tolist()):
+            if sim >= VISUAL_SIMILARITY_THRESHOLD:
+                hits[self.visual_records[idx]["stored_name"]] = float(sim)
+        return hits
 
 
 # ----------------------------------------------------------------------
@@ -775,7 +945,12 @@ class SearchIndexCache:
                 self._items.move_to_end(user_id)
                 return cached[1]
 
-        index = SearchIndex(loader())
+        loaded = loader()
+        if isinstance(loaded, tuple):
+            records, visual_records = loaded
+            index = SearchIndex(records, visual_records=visual_records)
+        else:
+            index = SearchIndex(loaded)
 
         with self._lock:
             self._items[user_id] = (signature, index)

@@ -4,7 +4,7 @@ PostgreSQL storage for RecallQ.
 Every document, chunk, search and processing-log query is scoped by
 ``user_id``: one user can never read, change or delete another user's data.
 """
-
+import math
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -76,7 +76,12 @@ def _document_summary(row: Dict[str, Any]) -> Dict[str, Any]:
         "ocr_extracted": row["ocr_extracted"],
         "ocr_engine": row.get("ocr_engine"),
         "privacy_protected": row["privacy_protected"],
-        "has_text": bool(row.get("has_text", True)),
+        "has_text": (
+            bool(row["has_text"])
+            if row.get("has_text") is not None
+            else bool(row.get("char_count") or row.get("chunk_count"))
+        ),
+        "has_visual_embedding": bool(row.get("has_visual_embedding", False)),
         "category": "image" if row["extension"] in IMAGE_EXTENSIONS else "document",
         "ocr_pages": metadata.get("ocr_pages"),
     }
@@ -221,43 +226,111 @@ class DocumentStorage:
         self, user_id: int, stored_name: str, record: Dict[str, Any]
     ) -> Dict[str, Any]:
         """
-        Insert a processed document and its chunks in ONE transaction, then
-        read them back inside the same transaction. If anything fails the
-        transaction rolls back and previously stored memories are untouched.
+        Save a document, its text chunks and optional visual embedding
+        atomically. Verify persistence before the original upload is deleted.
         """
 
         metadata = dict(record.get("metadata") or {})
+
         chunks = [
             chunk for chunk in (record.get("chunks") or [])
             if (chunk.get("text") if isinstance(chunk, dict) else chunk)
         ]
 
         chunk_rows = []
+
         for index, chunk in enumerate(chunks):
-            text = chunk.get("text", "") if isinstance(chunk, dict) else str(chunk)
+            text = (
+                chunk.get("text", "")
+                if isinstance(chunk, dict)
+                else str(chunk)
+            )
+
             words = (
-                chunk.get("word_count") if isinstance(chunk, dict) else None
+                chunk.get("word_count")
+                if isinstance(chunk, dict)
+                else None
             ) or len(text.split())
+
             chunk_rows.append((index, text, words))
 
-        if not chunk_rows:
-            raise PersistenceVerificationError("Document has no searchable text.")
+        extension = str(record.get("extension", "")).lower()
 
-        extracted_text = record.get("extracted_text", "")
+        if extension and not extension.startswith("."):
+            extension = f".{extension}"
+
+        is_image = extension in IMAGE_EXTENSIONS
+
+        extracted_text = record.get("extracted_text", "") or ""
+
+        visual_embedding = record.get("visual_embedding")
+        visual_model_name = (
+            record.get("visual_model_name")
+            or "ViT-B-32/laion2b_s34b_b79k"
+        )
+
+        # Validate visual embeddings before opening a transaction.
+        has_visual_embedding = visual_embedding is not None
+        if is_image:
+            if not has_visual_embedding:
+                if not chunk_rows:
+                    raise PersistenceVerificationError(
+                        "Image document requires a visual embedding."
+                    )
+            else:
+                if not isinstance(visual_embedding, (list, tuple)):
+                    raise PersistenceVerificationError(
+                        "Image document requires a visual embedding."
+                    )
+
+                if len(visual_embedding) != 512:
+                    raise PersistenceVerificationError(
+                        "Visual embedding must contain exactly 512 values."
+                    )
+
+                try:
+                    visual_embedding = [
+                        float(value) for value in visual_embedding
+                    ]
+                except (TypeError, ValueError, OverflowError) as error:
+                    raise PersistenceVerificationError(
+                        "Visual embedding contains invalid values."
+                    ) from error
+
+                if not all(math.isfinite(value) for value in visual_embedding):
+                    raise PersistenceVerificationError(
+                        "Visual embedding contains non-finite values."
+                    )
+
+                if not visual_model_name:
+                    raise PersistenceVerificationError(
+                        "Visual embedding model name is missing."
+                    )
+
+        elif not chunk_rows:
+            raise PersistenceVerificationError(
+                "Document has no searchable text."
+            )
 
         try:
             with get_connection() as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
+
+                    # 1. Insert document metadata.
                     cur.execute(
                         """
                         INSERT INTO documents (
                             user_id, stored_name, name, extension, size,
                             document_hash, extracted_text, upload_time,
                             word_count, char_count, pages, chunk_count,
-                            ocr_extracted, ocr_engine, privacy_protected, metadata
+                            ocr_extracted, ocr_engine, privacy_protected,
+                            metadata
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()),
-                                %s, %s, %s, %s, %s, %s, %s, %s)
+                        VALUES (
+                            %s, %s, %s, %s, %s, %s, %s,
+                            COALESCE(%s, NOW()),
+                            %s, %s, %s, %s, %s, %s, %s, %s
+                        )
                         RETURNING *
                         """,
                         (
@@ -269,8 +342,14 @@ class DocumentStorage:
                             record.get("document_hash"),
                             extracted_text,
                             record.get("upload_time"),
-                            metadata.get("word_count", len(extracted_text.split())),
-                            metadata.get("char_count", len(extracted_text)),
+                            metadata.get(
+                                "word_count",
+                                len(extracted_text.split())
+                            ),
+                            metadata.get(
+                                "char_count",
+                                len(extracted_text)
+                            ),
                             metadata.get("pages"),
                             len(chunk_rows),
                             bool(metadata.get("ocr_extracted", False)),
@@ -279,31 +358,61 @@ class DocumentStorage:
                             Json(metadata),
                         ),
                     )
+
                     document = dict(cur.fetchone())
 
-                    execute_values(
-                        cur,
-                        """
-                        INSERT INTO document_chunks
-                            (document_id, chunk_index, chunk_text, word_count)
-                        VALUES %s
-                        """,
-                        [(document["id"], i, text, words) for i, text, words in chunk_rows],
-                        page_size=500,
-                    )
+                    # 2. Insert text chunks when available.
+                    if chunk_rows:
+                        execute_values(
+                            cur,
+                            """
+                            INSERT INTO document_chunks (
+                                document_id, chunk_index,
+                                chunk_text, word_count
+                            )
+                            VALUES %s
+                            """,
+                            [
+                                (document["id"], i, text, words)
+                                for i, text, words in chunk_rows
+                            ],
+                            page_size=500,
+                        )
 
-                    # Verify persistence before the caller deletes the original.
+                    # 3. Insert visual embedding for images when available.
+                    if is_image and has_visual_embedding:
+                        cur.execute(
+                            """
+                            INSERT INTO document_embeddings (
+                                document_id, embedding, model_name
+                            )
+                            VALUES (%s, %s, %s)
+                            """,
+                            (
+                                document["id"],
+                                visual_embedding,
+                                visual_model_name,
+                            ),
+                        )
+
+                    # 4. Verify text persistence.
                     cur.execute(
                         """
                         SELECT COUNT(*) AS stored_chunks,
-                               COALESCE(SUM(LENGTH(chunk_text)), 0) AS stored_chars
+                               COALESCE(
+                                   SUM(LENGTH(chunk_text)), 0
+                               ) AS stored_chars
                         FROM document_chunks
                         WHERE document_id = %s
                         """,
                         (document["id"],),
                     )
+
                     check = cur.fetchone()
-                    expected_chars = sum(len(text) for _, text, _ in chunk_rows)
+
+                    expected_chars = sum(
+                        len(text) for _, text, _ in chunk_rows
+                    )
 
                     if (
                         check["stored_chunks"] != len(chunk_rows)
@@ -313,11 +422,62 @@ class DocumentStorage:
                             "Stored chunks do not match the processed document."
                         )
 
+                    # 5. Verify visual embedding persistence.
+                    if is_image and has_visual_embedding:
+                        cur.execute(
+                            """
+                            SELECT embedding, model_name
+                            FROM document_embeddings
+                            WHERE document_id = %s
+                            """,
+                            (document["id"],),
+                        )
+
+                        stored_embedding = cur.fetchone()
+
+                        if not stored_embedding:
+                            raise PersistenceVerificationError(
+                                "Visual embedding was not persisted."
+                            )
+
+                        saved_vector = stored_embedding["embedding"]
+
+                        if (
+                            len(saved_vector) != 512
+                            or stored_embedding["model_name"]
+                            != visual_model_name
+                        ):
+                            raise PersistenceVerificationError(
+                                "Stored visual embedding is invalid."
+                            )
+
+                        # PostgreSQL REAL values have float32 precision.
+                        if not all(
+                            math.isclose(
+                                saved,
+                                original,
+                                rel_tol=1e-6,
+                                abs_tol=1e-6,
+                            )
+                            for saved, original in zip(
+                                saved_vector, visual_embedding
+                            )
+                        ):
+                            raise PersistenceVerificationError(
+                                "Stored visual embedding does not match."
+                            )
+
+                    # Correctly identify image-only documents.
+                    document["has_text"] = bool(
+                        extracted_text.strip() or chunk_rows
+                    )
+
                     return _document_summary(document)
 
         except psycopg2.errors.UniqueViolation as error:
-            raise DuplicateDocument(record.get("document_hash")) from error
-
+            raise DuplicateDocument(
+                record.get("document_hash")
+            ) from error
     def get_document(
         self, user_id: int, stored_name: str, with_chunks: bool = True
     ) -> Optional[Dict[str, Any]]:
@@ -327,8 +487,14 @@ class DocumentStorage:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     """
-                    SELECT * FROM documents
-                    WHERE user_id = %s AND stored_name = %s
+                    SELECT d.*,
+                           EXISTS (
+                               SELECT 1
+                               FROM document_embeddings e
+                               WHERE e.document_id = d.id
+                           ) AS has_visual_embedding
+                    FROM documents d
+                    WHERE d.user_id = %s AND d.stored_name = %s
                     """,
                     (user_id, stored_name),
                 )
@@ -483,15 +649,92 @@ class DocumentStorage:
     # ==================================================================
 
     def corpus_signature(self, user_id: int) -> tuple:
-        """Cheap fingerprint that changes whenever the user's corpus changes."""
+        """Content-aware fingerprint that changes whenever the user's corpus changes."""
 
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT COUNT(*), COALESCE(MAX(id), 0),
-                           COALESCE(SUM(chunk_count), 0)
-                    FROM documents WHERE user_id = %s
+                    WITH user_docs AS (
+                        SELECT id, stored_name, name, extension, size,
+                               document_hash, extracted_text, upload_time,
+                               word_count, char_count, chunk_count,
+                               ocr_extracted, privacy_protected, metadata
+                        FROM documents
+                        WHERE user_id = %s
+                    ),
+                    doc_sig AS (
+                        SELECT COUNT(*) AS doc_count,
+                               COALESCE(MAX(id), 0) AS max_doc_id,
+                               COALESCE(SUM(chunk_count), 0) AS total_chunks,
+                               COALESCE(
+                                   md5(string_agg(
+                                       md5(jsonb_build_array(
+                                           id,
+                                           stored_name,
+                                           name,
+                                           extension,
+                                           size,
+                                           document_hash,
+                                           upload_time,
+                                           word_count,
+                                           char_count,
+                                           chunk_count,
+                                           ocr_extracted,
+                                           privacy_protected,
+                                           md5(COALESCE(extracted_text, '')),
+                                           md5(COALESCE(metadata::text, ''))
+                                       )::text),
+                                       ',' ORDER BY id
+                                   )),
+                                   ''
+                               ) AS doc_digest
+                        FROM user_docs
+                    ),
+                    chunk_sig AS (
+                        SELECT COUNT(*) AS chunk_rows,
+                               COALESCE(
+                                   md5(string_agg(
+                                       md5(jsonb_build_array(
+                                           c.id,
+                                           c.document_id,
+                                           c.chunk_index,
+                                           c.word_count,
+                                           md5(COALESCE(c.chunk_text, ''))
+                                       )::text),
+                                       ',' ORDER BY c.document_id, c.chunk_index, c.id
+                                   )),
+                                   ''
+                               ) AS chunk_digest
+                        FROM document_chunks c
+                        JOIN user_docs d ON d.id = c.document_id
+                    ),
+                    emb_sig AS (
+                        SELECT COUNT(*) AS emb_count,
+                               COALESCE(
+                                   md5(string_agg(
+                                       md5(jsonb_build_array(
+                                           e.document_id,
+                                           e.model_name,
+                                           e.created_at,
+                                           md5(e.embedding::text)
+                                       )::text),
+                                       ',' ORDER BY e.document_id
+                                   )),
+                                   ''
+                               ) AS emb_digest
+                        FROM document_embeddings e
+                        JOIN user_docs d ON d.id = e.document_id
+                    )
+                    SELECT doc_sig.doc_count,
+                           doc_sig.max_doc_id,
+                           doc_sig.total_chunks,
+                           doc_sig.doc_digest,
+                           chunk_sig.chunk_rows,
+                           chunk_sig.chunk_digest,
+                           emb_sig.emb_count,
+                           emb_sig.emb_digest
+                    FROM doc_sig, chunk_sig, emb_sig
                     """,
                     (user_id,),
                 )
@@ -518,6 +761,34 @@ class DocumentStorage:
                     """,
                     (user_id,),
                 )
+                return [dict(row) for row in cur]
+
+    def load_visual_search_corpus(self, user_id: int) -> List[Dict[str, Any]]:
+        """Load image embeddings belonging only to the specified user."""
+
+        with get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        d.id AS document_id,
+                        d.stored_name,
+                        d.name,
+                        d.extension,
+                        d.size,
+                        d.upload_time,
+                        e.embedding,
+                        e.model_name
+                    FROM documents d
+                    JOIN document_embeddings e
+                        ON e.document_id = d.id
+                    WHERE d.user_id = %s
+                      AND LOWER(d.extension) = ANY(%s)
+                    ORDER BY d.id
+                    """,
+                    (user_id, list(IMAGE_EXTENSIONS)),
+                )
+
                 return [dict(row) for row in cur]
 
     # ==================================================================

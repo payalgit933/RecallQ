@@ -54,6 +54,8 @@ def process_upload(
     extension = extension_of(name)
     size = None
     temp_path = None
+    retained_path = None
+    saved_to_db = False
 
     def finish(outcome: Dict[str, Any]) -> Dict[str, Any]:
         duration = int((time.monotonic() - started) * 1000)
@@ -114,16 +116,41 @@ def process_upload(
                 document=existing,
             ))
 
+        is_image = extension in IMAGE_EXTENSIONS
+
         extraction = extract_document_text(temp_path, extension)
-        if not extraction.get("success"):
+
+
+        # Non-image documents still require successfully extracted text.
+        if not extraction.get("success") and not is_image:
             return finish(_outcome(
                 "failed", name,
                 extraction.get("error") or "No readable text could be extracted.",
             ))
 
-        text = extraction["text"]
-        chunks = chunk_text(text)
-        is_image = extension in IMAGE_EXTENSIONS
+        # Images can become visual memories even when OCR finds no text.
+        text = extraction.get("text") or ""
+        chunks = chunk_text(text) if text.strip() else []
+
+        visual_embedding = None
+        visual_model_name = None
+
+        if is_image:
+            # Import lazily so ordinary documents don't load PyTorch/OpenCLIP.
+            try:
+                from services.clip_engine import generate_image_embedding
+
+                visual_embedding = generate_image_embedding(temp_path)
+                visual_model_name = "ViT-B-32/laion2b_s34b_b79k"
+            except Exception as error:
+                logger.warning("Visual embedding failed for %s: %s", name, error)
+                if not chunks:
+                    return finish(_outcome(
+                        "failed",
+                        name,
+                        extraction.get("error")
+                        or "No readable text was found and visual indexing failed.",
+                    ))
 
         record = {
             "name": name,
@@ -135,19 +162,30 @@ def process_upload(
             "chunks": chunks,
             "privacy_protected": True,
             "metadata": {
-                "word_count": extraction["word_count"],
-                "char_count": extraction["char_count"],
+                "word_count": extraction.get("word_count", len(text.split())),
+                "char_count": extraction.get("char_count", len(text)),
                 "pages": extraction.get("pages"),
                 "chunk_count": len(chunks),
                 "ocr_extracted": bool(extraction.get("ocr_extracted")),
                 "ocr_engine": extraction.get("engine"),
                 "ocr_pages": extraction.get("ocr_pages", 0),
                 "source_kind": "image" if is_image else "document",
+                "visual_indexed": visual_embedding is not None,
             },
         }
 
+        if is_image and visual_embedding is not None:
+            record["visual_embedding"] = visual_embedding
+            record["visual_model_name"] = visual_model_name
+
+        final_path = work_dir / stored_name
+        temp_path.replace(final_path)
+        temp_path = None
+        retained_path = final_path
+
         try:
             document = storage.save_document(user_id, stored_name, record)
+            saved_to_db = True
         except DuplicateDocument:
             # Same file uploaded twice at the same moment.
             existing = storage.find_by_hash(user_id, document_hash) or {}
@@ -164,10 +202,20 @@ def process_upload(
         if record["metadata"]["ocr_extracted"]:
             ocr_note = f" (text read with {extraction.get('engine')})"
 
+        if is_image and not text.strip():
+            success_message = (
+                "Saved visual memory successfully. OCR could not read text, "
+                "but the image can still be found using visual search."
+            )
+        else:
+            success_message = (
+                f"Processed {record['metadata']['word_count']} words into "
+                f"{len(chunks)} searchable chunk(s){ocr_note}."
+            )
+
         return finish(_outcome(
             "processed", name,
-            f"Processed {extraction['word_count']} words into "
-            f"{len(chunks)} searchable chunk(s){ocr_note}.",
+            success_message,
             stored_name=stored_name,
             document=document,
         ))
@@ -181,3 +229,5 @@ def process_upload(
     finally:
         if temp_path is not None:
             purge_original_upload(temp_path)
+        if retained_path is not None and not saved_to_db:
+            purge_original_upload(retained_path)
